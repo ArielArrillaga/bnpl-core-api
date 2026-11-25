@@ -1,0 +1,27 @@
+# dependencies & build output
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# environment (never commit secrets; .env.example is the template)
+.env
+.env.*
+!.env.example
+
+# logs
+*.log
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# local AI-agent tooling (kept on the developer machine only)
+AGENTS.md
+CLAUDE.md
+.claude/
+.agents/

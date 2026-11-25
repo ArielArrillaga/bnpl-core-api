@@ -1,0 +1,25 @@
+/**
+ * Stable, machine-readable error codes returned in the `code` field of every
+ * problem response. Clients branch on these, never on `title` or `detail`.
+ */
+export const ErrorCode = {
+  VALIDATION_ERROR: 'VALIDATION_ERROR',
+  UNAUTHORIZED: 'UNAUTHORIZED',
+  FORBIDDEN: 'FORBIDDEN',
+  NOT_FOUND: 'NOT_FOUND',
+  RATE_LIMITED: 'RATE_LIMITED',
+  CUSTOMER_BLOCKED: 'CUSTOMER_BLOCKED',
+  INSUFFICIENT_CREDIT: 'INSUFFICIENT_CREDIT',
+  INVALID_PLAN: 'INVALID_PLAN',
+  MERCHANT_SUSPENDED: 'MERCHANT_SUSPENDED',
+  IDEMPOTENCY_KEY_MISSING: 'IDEMPOTENCY_KEY_MISSING',
+  IDEMPOTENCY_KEY_REUSED: 'IDEMPOTENCY_KEY_REUSED',
+  REQUEST_IN_PROGRESS: 'REQUEST_IN_PROGRESS',
+  PAYMENT_DECLINED: 'PAYMENT_DECLINED',
+  INVALID_STATE_TRANSITION: 'INVALID_STATE_TRANSITION',
+  /** Any other 4xx raised by the framework (405, 413, 415...). */
+  REQUEST_ERROR: 'REQUEST_ERROR',
+  INTERNAL_ERROR: 'INTERNAL_ERROR',
+} as const;
+
+export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

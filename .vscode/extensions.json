@@ -1,0 +1,12 @@
+{
+  "recommendations": [
+    "oxc.oxc-vscode",
+    "esbenp.prettier-vscode",
+    "vitest.explorer",
+    "ms-azuretools.vscode-docker",
+    "humao.rest-client",
+    "cweijan.vscode-postgresql-client2",
+    "eamodio.gitlens",
+    "usernamehw.errorlens"
+  ]
+}
