@@ -106,6 +106,32 @@ export const envSchema = z.object({
     .positive()
     .default(3_600_000),
 
+  // Domain events: the outbox, Kafka (Redpanda locally) and the example consumer.
+  // No brokers: events are still written to the outbox, and wait there.
+  KAFKA_BROKERS: commaSeparatedList,
+  KAFKA_CLIENT_ID: z.string().min(1).default('bnpl-core-api'),
+  OUTBOX_PUBLISHER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  OUTBOX_PUBLISH_INTERVAL_MS: z.coerce.number().int().positive().default(1000),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().min(1).max(1000).default(100),
+  KAFKA_CONSUMER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+
+  // Reconciliation against the processor: reconciles yesterday once it is over.
+  RECONCILIATION_JOB_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  RECONCILIATION_JOB_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(3_600_000),
+
   // Simulated processor: latency and the odds of each failure mode.
   PROCESSOR_LATENCY_MS: z.coerce.number().int().min(0).default(150),
   PROCESSOR_DECLINE_RATE: z.coerce.number().min(0).max(1).default(0.05),

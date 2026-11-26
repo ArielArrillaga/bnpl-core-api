@@ -21,6 +21,11 @@ export interface TestAppOptions {
    * charge, so no suite depends on the random failure rates.
    */
   processorOutcomes?: OutcomePolicy;
+  /**
+   * Real brokers (a Redpanda container) for the Kafka suite. Without them the
+   * app keeps events in the outbox and tests publish to memory.
+   */
+  kafkaBrokers?: string;
 }
 
 /** A fresh, empty database in the shared container, isolated from other test files. */
@@ -73,6 +78,10 @@ export async function createTestApp(
     // Tests drive retries explicitly with PaymentRetryWorker.runOnce().
     PAYMENT_WORKER_ENABLED: 'false',
     DELINQUENCY_JOB_ENABLED: 'false',
+    RECONCILIATION_JOB_ENABLED: 'false',
+    // Always set: process.env outlives a test file, and the next must not inherit it.
+    KAFKA_BROKERS: options.kafkaBrokers ?? '',
+    OUTBOX_PUBLISH_INTERVAL_MS: '100',
     PROCESSOR_LATENCY_MS: '0',
   });
 

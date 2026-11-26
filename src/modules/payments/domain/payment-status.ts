@@ -7,7 +7,10 @@ export const PaymentStatus = {
   /** An attempt is in flight (or its owner crashed: the lease tells). */
   PROCESSING: 'PROCESSING',
   SUCCEEDED: 'SUCCEEDED',
-  /** Definitive: declined, or retries exhausted. Never retried. */
+  /**
+   * Declined, or retries exhausted. Never retried; reconciliation may still
+   * find the charge went through (ambiguous timeout) and move it to SUCCEEDED.
+   */
   FAILED: 'FAILED',
   /** Transient failure or ambiguous timeout: the worker tries again. */
   REQUIRES_RETRY: 'REQUIRES_RETRY',
@@ -30,7 +33,8 @@ const TRANSITIONS: Record<PaymentStatus, readonly PaymentStatus[]> = {
   [PROCESSING]: [SUCCEEDED, FAILED, REQUIRES_RETRY, PROCESSING],
   [REQUIRES_RETRY]: [PROCESSING],
   [SUCCEEDED]: [REVERSED],
-  [FAILED]: [],
+  // Only reconciliation: the processor's records show the charge went through.
+  [FAILED]: [SUCCEEDED],
   [REVERSED]: [],
 };
 

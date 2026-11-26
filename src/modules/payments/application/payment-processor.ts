@@ -6,6 +6,27 @@
  */
 export abstract class PaymentProcessor {
   abstract charge(request: ChargeRequest): Promise<ChargeResult>;
+
+  /**
+   * The processor's own records created in [from, to): the daily report a
+   * real processor offers for download, which reconciliation checks us against.
+   */
+  abstract listTransactions(from: Date, to: Date): Promise<ProcessorRecord[]>;
+
+  /** The processor's records for these references (our payment ids), whatever their date. */
+  abstract findTransactions(references: string[]): Promise<ProcessorRecord[]>;
+}
+
+/** One charge as the processor recorded it: its version of the truth. */
+export interface ProcessorRecord {
+  /** The processor's id for the charge. */
+  processorReference: string;
+  /** Ours: the payment id sent as idempotency key. */
+  reference: string;
+  amountCents: number;
+  currency: string;
+  status: 'SUCCEEDED' | 'DECLINED';
+  createdAt: Date;
 }
 
 export interface ChargeRequest {

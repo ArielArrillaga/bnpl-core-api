@@ -19,5 +19,44 @@ services:
       timeout: 3s
       retries: 10
 
+  # Kafka-compatible broker, only with: docker compose --profile events up -d
+  redpanda:
+    profiles: [events]
+    image: redpandadata/redpanda:v26.2.6
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      # Sized for a laptop; Redpanda would take most of the RAM otherwise.
+      - --memory=512M
+      - --reserve-memory=0M
+      - --overprovisioned
+      # One listener for containers (redpanda:9092), one for the host (localhost:9092).
+      - --kafka-addr=internal://0.0.0.0:29092,external://0.0.0.0:9092
+      - --advertise-kafka-addr=internal://redpanda:29092,external://localhost:9092
+    ports:
+      - '9092:9092'
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ['CMD-SHELL', 'rpk cluster health | grep -q "Healthy:.*true"']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Web UI for topics and messages: http://localhost:8080
+  redpanda-console:
+    profiles: [events]
+    image: redpandadata/console:v3.13.1
+    environment:
+      KAFKA_BROKERS: redpanda:29092
+    ports:
+      - '8080:8080'
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
 volumes:
   postgres-data:
+  redpanda-data:

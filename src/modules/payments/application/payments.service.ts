@@ -11,11 +11,15 @@ import { CreditLinesService } from '../../credit/application/credit-lines.servic
 import { CustomersService } from '../../customers/application/customers.service.js';
 import { LedgerService } from '../../ledger/application/ledger.service.js';
 import { paymentPosting } from '../../ledger/domain/posting.js';
+import { OutboxService } from '../../outbox/application/outbox.service.js';
 import { InstallmentsService } from '../../purchases/application/installments.service.js';
 import { SettlementsService } from '../../settlements/application/settlements.service.js';
 import { DelinquencyService } from '../../delinquency/application/delinquency.service.js';
 import { LateFeesService } from '../../delinquency/application/late-fees.service.js';
-import { type BackoffPolicy, retryDelayMs } from '../domain/backoff.js';
+import {
+  type BackoffPolicy,
+  retryDelayMs,
+} from '../../../common/retry/backoff.js';
 import {
   assertTransition,
   IN_FLIGHT_STATUSES,
@@ -65,6 +69,7 @@ export class PaymentsService {
     private readonly ledger: LedgerService,
     private readonly lateFees: LateFeesService,
     private readonly delinquency: DelinquencyService,
+    private readonly outbox: OutboxService,
     private readonly processor: PaymentProcessor,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
@@ -294,13 +299,69 @@ export class PaymentsService {
     attempt: PaymentEntity,
     processorReference: string,
   ): Promise<void> {
-    const line = await this.creditLines.lockForCustomer(
-      manager,
-      attempt.customerId,
-    );
+    await this.creditLines.lockForCustomer(manager, attempt.customerId);
     const payment = await this.lockOwnedAttempt(manager, attempt);
     if (!payment) return;
+    await this.applyCharge(manager, payment, processorReference, 'PROCESSOR');
+  }
+
+  /**
+   * Reconciliation found that the processor charged a payment we gave up on
+   * (FAILED after an ambiguous timeout and exhausted retries). The
+   * processor's record is the truth: the money moved, so apply it now, in
+   * the caller's transaction.
+   *
+   * @throws AppError PAYMENT_EXCEEDS_BALANCE if the customer has paid the
+   *   debt since: the money is owed back, which needs a person.
+   */
+  async applyRecoveredCharge(
+    manager: EntityManager,
+    paymentId: string,
+    processorReference: string,
+  ): Promise<'APPLIED' | 'ALREADY_SUCCEEDED' | 'IN_FLIGHT'> {
+    const { customerId } = await manager
+      .getRepository(PaymentEntity)
+      .findOneByOrFail({ id: paymentId });
+    await this.creditLines.lockForCustomer(manager, customerId);
+    const payment = await manager
+      .getRepository(PaymentEntity)
+      .createQueryBuilder('payment')
+      .setLock('pessimistic_write')
+      .where('payment.id = :id', { id: paymentId })
+      .getOneOrFail();
+    if (payment.status === PaymentStatus.SUCCEEDED) return 'ALREADY_SUCCEEDED';
+    // Still being attempted: the next attempt gets the recorded charge.
+    if (payment.status !== PaymentStatus.FAILED) return 'IN_FLIGHT';
+
+    await this.applyCharge(
+      manager,
+      payment,
+      processorReference,
+      'RECONCILIATION',
+    );
+    this.logger.warn(
+      { paymentId, processorReference },
+      'Payment recovered by reconciliation',
+    );
+    return 'APPLIED';
+  }
+
+  /**
+   * Applies a charge the processor confirmed: waterfall, installments, late
+   * fees, credit released, settlements, ledger, unblocking, the event.
+   * Callers hold the credit line lock and the payment row lock.
+   */
+  private async applyCharge(
+    manager: EntityManager,
+    payment: PaymentEntity,
+    processorReference: string,
+    source: 'PROCESSOR' | 'RECONCILIATION',
+  ): Promise<void> {
     assertTransition(payment.status, PaymentStatus.SUCCEEDED);
+    const line = await this.creditLines.lockForCustomer(
+      manager,
+      payment.customerId,
+    );
 
     const unpaid = await this.installments.lockUnpaid(
       manager,
@@ -377,9 +438,6 @@ export class PaymentsService {
       }),
     );
 
-    // Paid everything overdue and the late fee? The account unblocks itself.
-    await this.delinquency.releaseIfSettled(manager, payment.customerId);
-
     await manager.getRepository(PaymentEntity).update(
       { id: payment.id },
       {
@@ -391,6 +449,22 @@ export class PaymentsService {
         failureMessage: null,
       },
     );
+    await this.outbox.add(manager, {
+      type: 'PaymentSucceeded',
+      aggregateType: 'Payment',
+      aggregateId: payment.id,
+      payload: {
+        paymentId: payment.id,
+        customerId: payment.customerId,
+        amountCents: payment.amountCents,
+        currency: payment.currency,
+        source,
+      },
+    });
+
+    // Paid everything overdue and the late fee? The account unblocks itself
+    // (after the payment event: consumers see the cause before the effect).
+    await this.delinquency.releaseIfSettled(manager, payment.customerId);
   }
 
   /** Declined: final. Transient or ambiguous: back off, or give up after the last attempt. */
@@ -409,12 +483,14 @@ export class PaymentsService {
 
     const exhausted = outcome.status === 'TRANSIENT' && !retry;
     if (exhausted) {
-      // Stage 7 publishes this as a PaymentFailed event (alerting / DLQ).
+      // If the processor did charge (an ambiguous timeout), reconciliation
+      // finds it and applies the payment.
       this.logger.warn(
         { paymentId: payment.id, attempts: payment.attempts },
         'Payment failed: retries exhausted',
       );
     }
+    const failureCode = exhausted ? 'RETRIES_EXHAUSTED' : outcome.code;
 
     await manager.getRepository(PaymentEntity).update(
       { id: payment.id },
@@ -426,10 +502,25 @@ export class PaymentsService {
                 retryDelayMs(payment.attempts, this.backoff),
             )
           : null,
-        failureCode: exhausted ? 'RETRIES_EXHAUSTED' : outcome.code,
+        failureCode,
         failureMessage: outcome.message.slice(0, 200),
       },
     );
+    if (next === PaymentStatus.FAILED) {
+      await this.outbox.add(manager, {
+        type: 'PaymentFailed',
+        aggregateType: 'Payment',
+        aggregateId: payment.id,
+        payload: {
+          paymentId: payment.id,
+          customerId: payment.customerId,
+          amountCents: payment.amountCents,
+          currency: payment.currency,
+          failureCode,
+          attempts: payment.attempts,
+        },
+      });
+    }
   }
 
   /**

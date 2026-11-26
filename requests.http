@@ -300,6 +300,61 @@ Content-Type: application/json
 GET {{baseUrl}}/v1/me
 Authorization: Bearer {{lateLogin.response.body.accessToken}}
 
+### ── Reconciliation: Gabriela (seeded) paid, but we never heard back ──────────
+# The processor charged her USD 25.00; the response was lost and every retry
+# failed, so our books say FAILED. Reconciling today finds and applies it.
+
+# @name ghostLogin
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "ghost@bnpl.local",
+  "password": "ghost-demo-password"
+}
+
+### Her payment: FAILED, RETRIES_EXHAUSTED
+GET {{baseUrl}}/v1/me/payments
+Authorization: Bearer {{ghostLogin.response.body.accessToken}}
+
+### Reconcile today (the scheduled run does yesterday). Use today's date in Caracas.
+# @name reconciliation
+POST {{baseUrl}}/v1/admin/jobs/reconciliation/run
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "businessDate": "{{$localDatetime 'YYYY-MM-DD'}}"
+}
+
+### One MISSING_IN_LEDGER item, resolved: PAYMENT_APPLIED
+GET {{baseUrl}}/v1/admin/reconciliation/runs/{{reconciliation.response.body.id}}/items
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Now SUCCEEDED, applied to her down payment
+GET {{baseUrl}}/v1/me/payments
+Authorization: Bearer {{ghostLogin.response.body.accessToken}}
+
+### Run it again: everything matches, nothing to fix
+POST {{baseUrl}}/v1/admin/jobs/reconciliation/run
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "businessDate": "{{$localDatetime 'YYYY-MM-DD'}}"
+}
+
+### All runs
+GET {{baseUrl}}/v1/admin/reconciliation/runs
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### ── Domain events ─────────────────────────────────────────────────────────────
+# Every step above wrote an event in its own transaction (PurchaseCreated,
+# PaymentSucceeded, CustomerBlocked, ...). With the events profile running
+# (docker compose --profile events up -d) and KAFKA_BROKERS=localhost:9092,
+# see them in the topics bnpl.purchases / bnpl.payments / bnpl.customers at
+# http://localhost:8080, and in the app log ("Notification: ...").
+
 ### ── The ledger: the purchase booked as double entry ─────────────────────────
 ### DEBIT receivable 20000 / CREDIT merchant payable 19300 / CREDIT commission 700
 GET {{baseUrl}}/v1/admin/ledger/transactions?referenceId={{purchase.response.body.id}}

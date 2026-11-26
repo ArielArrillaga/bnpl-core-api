@@ -1,4 +1,10 @@
-import { addDays, businessDate, isValidTimeZone } from './business-date.js';
+import {
+  addDays,
+  businessDate,
+  businessDayRange,
+  isValidTimeZone,
+  startOfBusinessDay,
+} from './business-date.js';
 
 describe('businessDate', () => {
   it('uses the business time zone, not UTC', () => {
@@ -45,5 +51,42 @@ describe('isValidTimeZone', () => {
   it('accepts IANA names and rejects garbage', () => {
     expect(isValidTimeZone('America/Caracas')).toBe(true);
     expect(isValidTimeZone('Mars/Olympus_Mons')).toBe(false);
+  });
+});
+
+describe('startOfBusinessDay / businessDayRange', () => {
+  it('Caracas (UTC-4, no DST): local midnight is 04:00Z', () => {
+    expect(
+      startOfBusinessDay('2026-11-25', 'America/Caracas').toISOString(),
+    ).toBe('2026-11-25T04:00:00.000Z');
+    const range = businessDayRange('2026-12-31', 'America/Caracas');
+    expect(range.from.toISOString()).toBe('2026-12-31T04:00:00.000Z');
+    expect(range.to.toISOString()).toBe('2027-01-01T04:00:00.000Z');
+  });
+
+  it('UTC and zones east of it', () => {
+    expect(startOfBusinessDay('2026-11-25', 'UTC').toISOString()).toBe(
+      '2026-11-25T00:00:00.000Z',
+    );
+    expect(startOfBusinessDay('2026-11-25', 'Asia/Tokyo').toISOString()).toBe(
+      '2026-11-24T15:00:00.000Z',
+    );
+  });
+
+  it('DST days are 23 or 25 hours long', () => {
+    const spring = businessDayRange('2026-03-08', 'America/New_York');
+    expect(spring.from.toISOString()).toBe('2026-03-08T05:00:00.000Z');
+    expect(spring.to.getTime() - spring.from.getTime()).toBe(23 * 3_600_000);
+    const fall = businessDayRange('2026-11-01', 'America/New_York');
+    expect(fall.to.getTime() - fall.from.getTime()).toBe(25 * 3_600_000);
+  });
+
+  it('is the inverse of businessDate at the bounds', () => {
+    const { from, to } = businessDayRange('2026-11-25', 'America/Caracas');
+    expect(businessDate(from, 'America/Caracas')).toBe('2026-11-25');
+    expect(businessDate(new Date(to.getTime() - 1), 'America/Caracas')).toBe(
+      '2026-11-25',
+    );
+    expect(businessDate(to, 'America/Caracas')).toBe('2026-11-26');
   });
 });

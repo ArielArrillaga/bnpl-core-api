@@ -1,7 +1,7 @@
 import fc from 'fast-check';
 import { AppError } from '../../../common/errors/app-error.js';
 import { Money } from '../../../common/money/money.js';
-import { retryDelayMs } from './backoff.js';
+import { retryDelayMs } from '../../../common/retry/backoff.js';
 import {
   assertTransition,
   canTransition,
@@ -19,6 +19,7 @@ describe('payment state machine', () => {
     'PROCESSING>PROCESSING',
     'REQUIRES_RETRY>PROCESSING',
     'SUCCEEDED>REVERSED',
+    'FAILED>SUCCEEDED', // reconciliation only
   ]);
   const pairs = PAYMENT_STATUSES.flatMap((from) =>
     PAYMENT_STATUSES.map((to) => [from, to] as [PaymentStatus, PaymentStatus]),

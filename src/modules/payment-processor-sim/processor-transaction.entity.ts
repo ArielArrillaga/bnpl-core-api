@@ -1,17 +1,10 @@
-import {
-  Check,
-  Column,
-  CreateDateColumn,
-  Entity,
-  PrimaryColumn,
-  Unique,
-} from 'typeorm';
+import { Check, Column, Entity, PrimaryColumn, Unique } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 import { bigintTransformer } from '../../common/database/bigint.transformer.js';
 
 /**
  * The simulated processor's own records: its version of the truth, which
- * reconciliation (Stage 7) compares against our payments. A real processor
+ * reconciliation compares against our payments. A real processor
  * would keep this in its own systems.
  */
 @Entity('processor_transactions')
@@ -48,6 +41,7 @@ export class ProcessorTransactionEntity {
   @Column({ name: 'decline_code', type: 'varchar', length: 40, nullable: true })
   declineCode: string | null;
 
-  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+  /** The processor's clock: in the simulator, the app's Clock, so tests control it. */
+  @Column({ name: 'created_at', type: 'timestamptz', default: () => 'now()' })
   createdAt: Date;
 }

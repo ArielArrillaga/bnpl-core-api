@@ -4,6 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { Logger } from 'nestjs-pino';
+import { requestContextMiddleware } from './common/context/request-context.js';
 import { ProblemDetailsFilter } from './common/errors/problem-details.filter.js';
 import { createValidationPipe } from './common/validation/validation.pipe.js';
 import type { Env } from './config/env.schema.js';
@@ -16,6 +17,8 @@ export function configureApp(app: NestExpressApplication): void {
   const config = app.get<ConfigService<Env, true>>(ConfigService);
 
   app.useLogger(app.get(Logger));
+  // First: everything after it, logs and the outbox included, sees the correlation id.
+  app.use(requestContextMiddleware);
   app.use(helmet());
 
   const origins = config.get('CORS_ORIGINS', { infer: true });

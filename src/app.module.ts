@@ -13,8 +13,11 @@ import { DelinquencyModule } from './modules/delinquency/delinquency.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { LedgerModule } from './modules/ledger/ledger.module.js';
 import { MerchantsModule } from './modules/merchants/merchants.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
+import { OutboxModule } from './modules/outbox/outbox.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PurchasesModule } from './modules/purchases/purchases.module.js';
+import { ReconciliationModule } from './modules/reconciliation/reconciliation.module.js';
 import { SettlementsModule } from './modules/settlements/settlements.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
@@ -42,6 +45,9 @@ import { UsersModule } from './modules/users/users.module.js';
     SettlementsModule,
     PaymentsModule,
     DelinquencyModule,
+    OutboxModule,
+    NotificationsModule,
+    ReconciliationModule,
   ],
 })
 export class AppModule {}

@@ -2,20 +2,26 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Env } from '../../config/env.schema.js';
 
-/** What the simulated processor does with a new charge. */
+/**
+ * What happens to one call to the simulated processor. Decided per call,
+ * retries included: a processor that timed out once can time out again.
+ */
 export const ProcessorOutcome = {
   APPROVE: 'APPROVE',
   /** Definitive: insufficient funds, card declined. */
   DECLINE: 'DECLINE',
-  /** Transient (503): nothing is charged. */
+  /** Transient (503): the call never reached the processor. */
   UNAVAILABLE: 'UNAVAILABLE',
-  /** Ambiguous: the charge goes through, but the response is lost. */
+  /**
+   * Ambiguous: the charge goes through (or, on a retry, was already there),
+   * but the response is lost.
+   */
   TIMEOUT_AFTER_CHARGE: 'TIMEOUT_AFTER_CHARGE',
 } as const;
 export type ProcessorOutcome =
   (typeof ProcessorOutcome)[keyof typeof ProcessorOutcome];
 
-/** Decides the fate of each new charge. Tests replace it with a script. */
+/** Decides the fate of each call. Tests replace it with a script. */
 export abstract class OutcomePolicy {
   abstract decide(reference: string): ProcessorOutcome;
 }

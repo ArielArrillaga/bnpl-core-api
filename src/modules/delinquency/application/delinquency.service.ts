@@ -16,6 +16,7 @@ import { CustomerStatus } from '../../customers/domain/customer-status.js';
 import { CustomerEntity } from '../../customers/infrastructure/customer.entity.js';
 import { LedgerService } from '../../ledger/application/ledger.service.js';
 import { lateFeePosting } from '../../ledger/domain/posting.js';
+import { OutboxService } from '../../outbox/application/outbox.service.js';
 import { BlockReason, canUnblock, shouldBlock } from '../domain/delinquency.js';
 import {
   LateFeeEntity,
@@ -58,6 +59,7 @@ export class DelinquencyService {
     private readonly creditLines: CreditLinesService,
     private readonly customers: CustomersService,
     private readonly ledger: LedgerService,
+    private readonly outbox: OutboxService,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
   ) {
@@ -146,6 +148,12 @@ export class DelinquencyService {
         { id: customerId, status: CustomerStatus.BLOCKED },
         { status: CustomerStatus.ACTIVE, blockedAt: null, blockedReason: null },
       );
+    await this.outbox.add(manager, {
+      type: 'CustomerUnblocked',
+      aggregateType: 'Customer',
+      aggregateId: customerId,
+      payload: { customerId, previousReason: customer.blockedReason },
+    });
     this.logger.log({ customerId }, 'Customer unblocked');
     return true;
   }
@@ -194,15 +202,26 @@ export class DelinquencyService {
       },
     );
 
-    const feeCharged = await this.chargeLateFee(
+    const fee = await this.chargeLateFee(
       manager,
       customerId,
       oldest.id,
       oldest.due_date,
       today,
     );
-    this.logger.warn({ customerId, feeCharged }, 'Customer blocked');
-    return { marked, blocked: true, feeCharged };
+    await this.outbox.add(manager, {
+      type: 'CustomerBlocked',
+      aggregateType: 'Customer',
+      aggregateId: customerId,
+      payload: {
+        customerId,
+        reason: BlockReason.DELINQUENCY,
+        lateFeeId: fee?.id ?? null,
+        lateFeeCents: fee?.amountCents ?? null,
+      },
+    });
+    this.logger.warn({ customerId, feeCharged: !!fee }, 'Customer blocked');
+    return { marked, blocked: true, feeCharged: !!fee };
   }
 
   private async chargeLateFee(
@@ -211,7 +230,7 @@ export class DelinquencyService {
     installmentId: string,
     dueDate: IsoDate,
     today: IsoDate,
-  ): Promise<boolean> {
+  ): Promise<LateFeeEntity | null> {
     const fee = manager.getRepository(LateFeeEntity).create({
       customerId,
       amountCents: this.lateFeeCents,
@@ -232,7 +251,7 @@ export class DelinquencyService {
       .orIgnore()
       .returning(['id'])
       .execute();
-    if ((result.raw as unknown[]).length === 0) return false;
+    if ((result.raw as unknown[]).length === 0) return null;
 
     await this.ledger.post(
       manager,
@@ -242,6 +261,6 @@ export class DelinquencyService {
         amount: Money.of(fee.amountCents, fee.currency),
       }),
     );
-    return true;
+    return fee;
   }
 }

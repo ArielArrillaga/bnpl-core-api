@@ -2,12 +2,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { And, In, LessThan, MoreThanOrEqual, Repository } from 'typeorm';
+import { Clock } from '../../common/clock/clock.js';
 import type { Env } from '../../config/env.schema.js';
 import {
   type ChargeRequest,
   type ChargeResult,
   PaymentProcessor,
+  type ProcessorRecord,
   ProcessorTimeoutError,
   ProcessorUnavailableError,
 } from '../payments/application/payment-processor.js';
@@ -29,6 +31,7 @@ export class SimulatedPaymentProcessor extends PaymentProcessor {
     @InjectRepository(ProcessorTransactionEntity)
     private readonly transactions: Repository<ProcessorTransactionEntity>,
     private readonly policy: OutcomePolicy,
+    private readonly clock: Clock,
     config: ConfigService<Env, true>,
   ) {
     super();
@@ -38,20 +41,18 @@ export class SimulatedPaymentProcessor extends PaymentProcessor {
   async charge(request: ChargeRequest): Promise<ChargeResult> {
     if (this.latencyMs > 0) await sleep(this.latencyMs);
 
-    const existing = await this.transactions.findOneBy({
-      reference: request.reference,
-    });
-    if (existing) return this.toResult(existing);
-
     const outcome = this.policy.decide(request.reference);
     if (outcome === ProcessorOutcome.UNAVAILABLE) {
       throw new ProcessorUnavailableError('Processor unavailable (503)');
     }
 
-    const recorded = await this.record(
-      request,
-      outcome === ProcessorOutcome.DECLINE ? 'DECLINED' : 'SUCCEEDED',
-    );
+    // A reference seen before gets its recorded result, whatever was decided.
+    const recorded =
+      (await this.transactions.findOneBy({ reference: request.reference })) ??
+      (await this.record(
+        request,
+        outcome === ProcessorOutcome.DECLINE ? 'DECLINED' : 'SUCCEEDED',
+      ));
     if (outcome === ProcessorOutcome.TIMEOUT_AFTER_CHARGE) {
       throw new ProcessorTimeoutError(
         'Processor timed out (the charge went through)',
@@ -76,11 +77,26 @@ export class SimulatedPaymentProcessor extends PaymentProcessor {
           currency: request.currency,
           status,
           declineCode: status === 'DECLINED' ? DECLINE_CODE : null,
+          createdAt: this.clock.now(),
         }),
       )
       .orIgnore()
       .execute();
     return this.transactions.findOneByOrFail({ reference: request.reference });
+  }
+
+  async listTransactions(from: Date, to: Date): Promise<ProcessorRecord[]> {
+    const rows = await this.transactions.find({
+      where: { createdAt: And(MoreThanOrEqual(from), LessThan(to)) },
+      order: { createdAt: 'ASC', id: 'ASC' },
+    });
+    return rows.map(toRecord);
+  }
+
+  async findTransactions(references: string[]): Promise<ProcessorRecord[]> {
+    if (references.length === 0) return [];
+    const rows = await this.transactions.findBy({ reference: In(references) });
+    return rows.map(toRecord);
   }
 
   private toResult(row: ProcessorTransactionEntity): ChargeResult {
@@ -92,4 +108,15 @@ export class SimulatedPaymentProcessor extends PaymentProcessor {
           message: 'The card was declined.',
         };
   }
+}
+
+function toRecord(row: ProcessorTransactionEntity): ProcessorRecord {
+  return {
+    processorReference: row.id,
+    reference: row.reference,
+    amountCents: row.amountCents,
+    currency: row.currency,
+    status: row.status,
+    createdAt: row.createdAt,
+  };
 }

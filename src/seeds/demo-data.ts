@@ -1,5 +1,6 @@
 import type { INestApplicationContext } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { v7 as uuidv7 } from 'uuid';
 import { RegistrationService } from '../modules/auth/application/registration.service.js';
 import { CreditLinesService } from '../modules/credit/application/credit-lines.service.js';
 import { MerchantsService } from '../modules/merchants/application/merchants.service.js';
@@ -34,6 +35,20 @@ export const DEMO_USERS = {
     purchaseCents: 20_000,
     daysAgo: 20,
   },
+  /**
+   * Paid USD 25 today, but the processor's response was lost and every retry
+   * failed: our books say FAILED, the processor says charged. Reconciliation
+   * of today finds it and applies it.
+   */
+  ghostCustomer: {
+    email: 'ghost@bnpl.local',
+    password: 'ghost-demo-password',
+    fullName: 'Gabriela Fantasma',
+    documentNumber: 'V-10000003',
+    limitCents: 100_000,
+    purchaseCents: 10_000,
+    paymentCents: 2_500,
+  },
 } as const;
 
 /** Idempotent: running it twice creates nothing new. Goes through the same services as the API. */
@@ -43,7 +58,7 @@ export async function seedDemoData(
   const users = app.get(UsersService);
   const registration = app.get(RegistrationService);
   const done: string[] = [];
-  const { admin, customer, merchant, lateCustomer } = DEMO_USERS;
+  const { admin, customer, merchant, lateCustomer, ghostCustomer } = DEMO_USERS;
 
   if (!(await users.findByEmail(admin.email))) {
     await registration.registerAdmin(admin);
@@ -94,6 +109,44 @@ export async function seedDemoData(
       );
     done.push(
       `customer ${lateCustomer.email} with a purchase ${lateCustomer.daysAgo} days overdue`,
+    );
+  }
+
+  if (!(await users.findByEmail(ghostCustomer.email))) {
+    const { customerId, userId } =
+      await registration.registerCustomer(ghostCustomer);
+    await app
+      .get(CreditLinesService)
+      .setLimit(customerId, ghostCustomer.limitCents);
+    await app.get(PurchasesService).create(userId, {
+      merchantId: merchantRow.id,
+      totalCents: ghostCustomer.purchaseCents,
+      installmentsCount: 3,
+      externalReference: 'DEMO-GHOST',
+    });
+    // Demo only: the end state of an ambiguous timeout followed by four 503s.
+    const paymentId = uuidv7();
+    await app.get(DataSource).transaction(async (manager) => {
+      await manager.query(
+        `INSERT INTO payments (id, customer_id, amount_cents, currency, status, attempts,
+                               failure_code, failure_message, idempotency_key)
+         VALUES ($1, $2, $3, 'USD', 'FAILED', 5, 'RETRIES_EXHAUSTED',
+                 'Processor unavailable (503)', $4)`,
+        [
+          paymentId,
+          customerId,
+          ghostCustomer.paymentCents,
+          `demo-ghost-${paymentId}`,
+        ],
+      );
+      await manager.query(
+        `INSERT INTO processor_transactions (id, reference, amount_cents, currency, status)
+         VALUES ($1, $2, $3, 'USD', 'SUCCEEDED')`,
+        [uuidv7(), paymentId, ghostCustomer.paymentCents],
+      );
+    });
+    done.push(
+      `customer ${ghostCustomer.email} with a payment the processor charged but we recorded as FAILED`,
     );
   }
 

@@ -7,15 +7,17 @@ and PostgreSQL.
 ![Node](https://img.shields.io/badge/node-24_LTS-339933?logo=node.js&logoColor=white)
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
+![Kafka](https://img.shields.io/badge/Kafka-Redpanda-231F20?logo=apachekafka&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 6 — delinquency.** Customers finance purchases at approved
-> merchants and pay them off through a simulated processor that declines,
-> fails and times out: payments are retried with backoff and never charged
-> twice. Late customers are blocked and charged a late fee by an idempotent
-> job, and unblocked as soon as they catch up. Merchants are settled, and
-> everything is booked in an append-only double-entry ledger. The outbox and
-> reconciliation come next (see [Roadmap](#roadmap)).
+> **Status: Stage 7 — events and reconciliation.** Customers finance
+> purchases at approved merchants and pay them off through a simulated
+> processor that declines, fails and times out: payments are retried with
+> backoff and never charged twice, and a daily reconciliation catches the
+> charges we never heard back about. Late customers are blocked and charged a
+> late fee, and unblocked as soon as they catch up. Everything is booked in an
+> append-only double-entry ledger, and domain events reach Kafka through a
+> transactional outbox. Production hardening comes next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -64,6 +66,15 @@ retries with failure states, and reconciliation.
   (down payment included, since it is installment 0), the merchant is owed the
   total minus commission, and the commission is revenue
   ([ADR 0011](docs/adr/0011-double-entry-ledger.md)).
+- **Reconciliation**: every day is checked against the processor's records.
+  A charge the processor made but we recorded as failed (its response was
+  lost and the retries gave up) is **applied automatically**; anything else
+  that does not add up is reported for review
+  ([ADR 0015](docs/adr/0015-reconciliation.md)).
+- **Domain events** (`PurchaseCreated`, `PaymentSucceeded`, `PaymentFailed`,
+  `CustomerBlocked`, `CustomerUnblocked`) are published to Kafka topics
+  `bnpl.purchases`, `bnpl.payments` and `bnpl.customers`, keyed by the
+  aggregate ([ADR 0014](docs/adr/0014-transactional-outbox-and-kafka.md)).
 - Amounts are integer **cents** (`bigint`), never floating point; leftover
   cents of a split go to the last installments (`1000 / 3 = 333, 333, 334`).
 
@@ -71,6 +82,8 @@ retries with failure states, and reconciliation.
 
 | Concern | How |
 | --- | --- |
+| Reconciliation | Once a day is over, every processor record of that day and every payment we booked as succeeded are matched by reference (each looked up on the other side whatever its date, so 23:59 vs 00:01 still matches). The processor is the truth about money: **"charged, but we recorded FAILED"** (a lost response, then exhausted retries) is **applied automatically**, in one transaction with the item that records it: waterfall, ledger posting, event. Missing on either side, different amounts and contradicting statuses are recorded for review; a charge whose debt the customer has paid since is left for a refund decision. One run per day at a time (partial unique index). **Test: force a timeout after charging plus four 503s → FAILED; reconciliation finds it, applies it, and the next run finds both sides agreeing** ([ADR 0015](docs/adr/0015-reconciliation.md)). |
+| Transactional outbox | Saving a change and publishing it to Kafka cannot be atomic (dual write), so each event is a row **inserted in the same transaction as the change**; a rolled-back purchase leaves no event. A publisher ships pending rows in order with `acks = all`, **one publisher across replicas** (advisory lock: `SKIP LOCKED` would let events of one purchase overtake each other), and retries a failed batch whole after a backoff. Delivery is at-least-once, so **consumers deduplicate**: the example consumer records `(consumer, event_id)` in the same transaction as its side effect. The request's `X-Request-Id` travels into the event and its Kafka headers. **Tests: rollback → no event; broker outage → events wait in order; 4 concurrent publishers → each event once; against a real Redpanda: right topic, key and headers, a re-published event consumed once** ([ADR 0014](docs/adr/0014-transactional-outbox-and-kafka.md)). |
 | Idempotent delinquency job | Running it twice, hourly, or on three replicas at once changes nothing the second time: only PENDING installments are marked, only ACTIVE customers are blocked (re-checked under the credit line lock), and the late fee is protected by a **partial unique index** (`UNIQUE (customer_id) WHERE status = 'PENDING'`) and booked only if its INSERT happened. One customer per transaction, credit line first. **Tests "travel in time" with a fixed clock: day 3 vs day 4, three concurrent runs → one fee** ([ADR 0013](docs/adr/0013-delinquency-job-and-late-fees.md)). |
 | Payments and retries | The processor is called **outside any database transaction**: claim the attempt (short transaction, lease), call the processor, record the outcome only if the attempt still owns the payment (`attempts` as fencing token). Our payment id is the **idempotency key sent to the processor**, so retrying after an ambiguous timeout never charges twice. Transient failures retry with **exponential backoff and jitter** (1 s, 2 s, 4 s… capped at 60 s, 5 attempts); a worker claims due payments with **`FOR UPDATE SKIP LOCKED`**, so replicas never take the same one. Crashed attempts are recovered when their lease expires. **Tests: ambiguous timeout → retried, charged exactly once; 3 concurrent workers → each payment attempted once** ([ADR 0012](docs/adr/0012-payments-retries-and-processor.md)). |
 | Double-entry ledger | Each purchase is one `ledger_transaction` whose debits equal its credits (`DEBIT CUSTOMER_RECEIVABLE 100.00 / CREDIT MERCHANT_PAYABLE 96.50 / CREDIT COMMISSION_REVENUE 3.50`), written in the purchase transaction. Checked three times: in the domain before writing, by a **deferred constraint trigger at COMMIT** (even hand-written SQL cannot leave an unbalanced transaction), and by property tests. **Append-only**: triggers reject UPDATE, DELETE and TRUNCATE, and corrections are reversal postings. No stored balances, so posting never locks a shared row. **Test: after a burst of concurrent purchases the ledger sums to exactly 0, and each receivable equals the customer's unpaid installments** ([ADR 0011](docs/adr/0011-double-entry-ledger.md)). |
@@ -132,6 +145,9 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `GET /v1/admin/settlements?status=` | admin | Settlements, e.g. the PENDING payout queue |
 | `POST /v1/admin/settlements/:id/pay` | admin | Pay a merchant (simulated transfer) and book it |
 | `POST /v1/admin/jobs/delinquency/run` | admin | Run the delinquency job now (it also runs hourly) |
+| `POST /v1/admin/jobs/reconciliation/run` | admin | Reconcile a business day now (`{ businessDate }`, default yesterday) |
+| `GET /v1/admin/reconciliation/runs` | admin | Latest reconciliation runs with their counts |
+| `GET /v1/admin/reconciliation/runs/:id/items` | admin | What a run found, and what it fixed |
 | `GET /health/live`, `GET /health/ready` | public | Probes |
 
 ### Errors
@@ -163,7 +179,7 @@ one HTTP status, enforced at compile time
 | `UNAUTHORIZED`, `INVALID_CREDENTIALS` | 401 |
 | `FORBIDDEN` | 403 |
 | `NOT_FOUND` | 404 |
-| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED`, `REQUEST_IN_PROGRESS` | 409 |
+| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED`, `REQUEST_IN_PROGRESS`, `RECONCILIATION_IN_PROGRESS` | 409 |
 | `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE`, `IDEMPOTENCY_KEY_REUSED`, `PAYMENT_DECLINED`, `PAYMENT_EXCEEDS_BALANCE` | 422 |
 | `RATE_LIMITED` | 429 |
 | `INTERNAL_ERROR` | 500 |
@@ -182,7 +198,9 @@ src/
   config/               environment schema (zod)
   common/
     auth/               roles, @Public/@Roles/@CurrentUser, global guards
-    clock/              injectable Clock, business dates in America/Caracas
+    clock/              injectable Clock, business dates and day ranges in America/Caracas
+    context/            request context (AsyncLocalStorage): the correlation id
+    retry/              exponential backoff with jitter
     money/              Money value object (cents, half-even, allocate)
     database/           DataSource options, bigint transformer, pg error mapping
     errors/             error codes → status, AppError, RFC 9457 filter
@@ -192,10 +210,13 @@ src/
     auth/               login, refresh rotation, registration, /me
     purchases/          purchase plan (pure domain), purchases, installments
     ledger/             chart of accounts, postings (pure domain), balances
-    payments/           state machine, backoff, waterfall (pure domain), retry worker
+    payments/           state machine, waterfall (pure domain), retry worker
     payment-processor-sim/  the "external" processor: latency, failures, its own records
     settlements/        what merchants are owed and paid
     delinquency/        overdue/block rules (pure domain), late fees, the job
+    outbox/             domain events, the outbox, the publisher, the Kafka adapter
+    notifications/      example Kafka consumer, deduplicated by event id
+    reconciliation/     matching rules (pure domain), runs and items, the daily job
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
   seeds/                idempotent demo data
@@ -238,6 +259,11 @@ erDiagram
   customers ||--o{ late_fees : "charged when blocked"
   late_fees { uuid id PK; uuid customer_id "UK where PENDING"; bigint amount_cents; bigint paid_cents; varchar status; date charged_on }
   idempotency_keys { uuid id PK; uuid user_id; varchar scope; varchar key; char request_hash; varchar status; jsonb response_body; uuid lease_id }
+  outbox_events { uuid id PK; varchar event_type; varchar topic; uuid aggregate_id; jsonb payload; varchar correlation_id; timestamptz published_at "pending: partial index" }
+  processed_events { varchar consumer PK; uuid event_id PK }
+  reconciliation_runs ||--o{ reconciliation_items : finds
+  reconciliation_runs { uuid id PK; date business_date "UK where RUNNING"; varchar status; int matched; int discrepancies; int auto_resolved }
+  reconciliation_items { uuid id PK; uuid run_id FK; varchar type; uuid payment_id; varchar reference; jsonb details; boolean resolved; varchar resolution }
 ```
 
 ### Payment lifecycle
@@ -251,6 +277,7 @@ stateDiagram-v2
   PROCESSING --> REQUIRES_RETRY: 503 or ambiguous timeout
   REQUIRES_RETRY --> PROCESSING: backoff elapsed (worker)
   PROCESSING --> PROCESSING: lease expired (crash recovery)
+  FAILED --> SUCCEEDED: reconciliation finds the charge
   SUCCEEDED --> REVERSED: explicit reversal
 ```
 
@@ -271,14 +298,33 @@ sequenceDiagram
   W->>DB: SELECT ... FOR UPDATE SKIP LOCKED → claim attempt 2
   W->>P: charge(reference = payment.id)
   P-->>W: already charged → same result (no second charge)
-  W->>DB: one transaction: waterfall, credit released, ledger, SUCCEEDED
+  W->>DB: one transaction: waterfall, credit released, ledger, SUCCEEDED, outbox event
+```
+
+### Events
+
+```mermaid
+sequenceDiagram
+  participant A as API
+  participant DB as PostgreSQL
+  participant O as Outbox publisher
+  participant K as Kafka (Redpanda)
+  participant N as Notifications consumer
+  A->>DB: one transaction: purchase + installments + ledger + outbox row
+  O->>DB: advisory lock, SELECT pending ORDER BY id
+  O->>K: send batch (key = aggregate id, acks = all)
+  O->>DB: published_at = now (same transaction)
+  K-->>N: PurchaseCreated (at least once)
+  N->>DB: INSERT processed_events (consumer, event_id) ON CONFLICT DO NOTHING
+  Note over N,DB: duplicate: skipped. New: side effect, same transaction
 ```
 
 ## Tech stack
 
 Node.js 24 LTS · TypeScript (strict) · NestJS 12 on Express · PostgreSQL 17 ·
 TypeORM · Passport JWT · argon2id · zod · class-validator · pino · Terminus ·
-Swagger · Vitest · fast-check · Testcontainers · Docker Compose · GitHub Actions.
+Kafka (Redpanda) with kafkajs · Swagger · Vitest · fast-check · Testcontainers ·
+Docker Compose · GitHub Actions.
 Tooling decisions: [ADR 0002](docs/adr/0002-nestjs-12-esm-vitest-oxlint.md).
 
 ## Getting started
@@ -294,6 +340,17 @@ pnpm seed                     # demo users (idempotent)
 pnpm start:dev                # http://localhost:3000
 ```
 
+Domain events need a broker. Redpanda (Kafka compatible) and its console run
+in an optional compose profile:
+
+```bash
+docker compose --profile events up -d --wait   # Kafka API on localhost:9092
+# UI with topics and messages: http://localhost:8080
+```
+
+With `KAFKA_BROKERS` empty the app works the same, and events wait in the
+outbox until a broker is configured.
+
 Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 `NODE_ENV=production`):
 
@@ -303,6 +360,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | Customer (USD 1,000 limit) | `customer@bnpl.local` | `customer-demo-password` |
 | Merchant (active, 350 bps) | `merchant@bnpl.local` | `merchant-demo-password` |
 | Customer with a purchase 20 days overdue | `late@bnpl.local` | `late-demo-password` |
+| Customer with a payment charged but recorded as failed (reconcile today to fix it) | `ghost@bnpl.local` | `ghost-demo-password` |
 
 ### Scripts
 
@@ -343,6 +401,11 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `BLOCK_AFTER_DAYS` | `3` | Grace days: blocked when overdue more than this |
 | `LATE_FEE_CENTS` | `500` | Late fee charged once per block |
 | `DELINQUENCY_JOB_ENABLED` / `DELINQUENCY_JOB_INTERVAL_MS` | `true` / `3600000` | The (idempotent) delinquency job: at boot, then hourly |
+| `KAFKA_BROKERS` | empty (no broker) | Comma-separated brokers, e.g. `localhost:9092`. Empty: events stay in the outbox |
+| `KAFKA_CLIENT_ID` | `bnpl-core-api` | Kafka client id |
+| `OUTBOX_PUBLISHER_ENABLED` / `OUTBOX_PUBLISH_INTERVAL_MS` / `OUTBOX_BATCH_SIZE` | `true` / `1000` / `100` | The outbox publisher (runs only with brokers) |
+| `KAFKA_CONSUMER_ENABLED` | `true` | The example notifications consumer |
+| `RECONCILIATION_JOB_ENABLED` / `RECONCILIATION_JOB_INTERVAL_MS` | `true` / `3600000` | Checks hourly (and at boot) that yesterday was reconciled |
 | `PROCESSOR_LATENCY_MS` | `150` | Simulated processor latency |
 | `PROCESSOR_DECLINE_RATE` / `PROCESSOR_FAILURE_RATE` / `PROCESSOR_AMBIGUOUS_TIMEOUT_RATE` | `0.05` / `0.1` / `0.05` | Odds of a decline, a 503, and a timeout after charging |
 
@@ -350,7 +413,8 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 
 - **Unit** (`src/**/*.spec.ts`): `Money` (half-even rounding tables,
   BigInt-exact products, allocation), the purchase plan generator, business
-  dates across time zones and leap years, domain rules (credit reservation,
+  dates across time zones and leap years, business-day ranges across DST, the
+  reconciliation matching rules, domain rules (credit reservation,
   limit changes, merchant approval), password hashing, role guard, error
   rendering, validation, configuration, request fingerprints, the chart of
   accounts, and postings (balanced for any total and commission rate,
@@ -383,12 +447,25 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   once**, exhausted retries, recovery of a crashed attempt, **three concurrent
   workers attempting each payment once**, ten concurrent requests with one key,
   settlement payout (once) and the ledger balanced throughout. Unit tests
-  cover all 36 state-machine transitions, backoff bounds and the waterfall
+  cover every state-machine transition, backoff bounds and the waterfall
   (property-based). Delinquency, travelling in time with the fixed clock:
   overdue the day after, **day 3 grace vs day 4 blocked**, **a second run and
   three concurrent runs charge one fee**, the partial unique index rejecting a
   second pending fee, unblocking in one payment or step by step, a new block
   after unblocking, and every receivable equal to installments plus fees owed.
+  Outbox: the event written in the purchase transaction with the request id,
+  **a rolled-back change leaves no event**, every event of a customer's
+  journey in order, publishing in commit order, **a broker outage keeping
+  events pending and in order**, **four concurrent publishers sending each
+  event once**, and a redelivered event handled once. Kafka, against a real
+  **Redpanda in Testcontainers**: topic, key and headers of a published
+  purchase, the in-app consumer handling it, and a re-published event
+  delivered again and skipped. Reconciliation, with **forced ambiguous
+  timeouts**: the charge we never heard of found and applied (with its
+  posting and event, then matching on the next run), a charge with nowhere to
+  go left for review, the four kinds of discrepancy needing a person,
+  payments in flight left alone, other days empty, the admin API and one run
+  per day.
 
 ## Roadmap
 
@@ -399,7 +476,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 - [x] Stage 4 — Double-entry ledger
 - [x] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
 - [x] Stage 6 — Delinquency: overdue installments, account blocking, late fee
-- [ ] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation
+- [x] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation
 - [ ] Stage 8 — Production: Docker image, metrics, deploy to Cloud Run
 
 ## Disclaimer

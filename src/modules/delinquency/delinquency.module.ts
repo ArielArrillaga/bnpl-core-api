@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { CreditModule } from '../credit/credit.module.js';
 import { CustomersModule } from '../customers/customers.module.js';
 import { LedgerModule } from '../ledger/ledger.module.js';
+import { OutboxModule } from '../outbox/outbox.module.js';
 import {
   AdminJobsController,
   MyLateFeesController,
@@ -18,6 +19,7 @@ import { LateFeeEntity } from './infrastructure/late-fee.entity.js';
     CustomersModule,
     CreditModule,
     LedgerModule,
+    OutboxModule,
   ],
   controllers: [AdminJobsController, MyLateFeesController],
   providers: [DelinquencyService, LateFeesService, DelinquencyScheduler],

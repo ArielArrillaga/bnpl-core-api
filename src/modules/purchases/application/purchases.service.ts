@@ -18,6 +18,7 @@ import type { Env } from '../../../config/env.schema.js';
 import { CreditLinesService } from '../../credit/application/credit-lines.service.js';
 import { CustomersService } from '../../customers/application/customers.service.js';
 import { LedgerService } from '../../ledger/application/ledger.service.js';
+import { OutboxService } from '../../outbox/application/outbox.service.js';
 import { SettlementsService } from '../../settlements/application/settlements.service.js';
 import { purchasePosting } from '../../ledger/domain/posting.js';
 import { assertCanPurchase } from '../../customers/domain/customer-status.js';
@@ -76,6 +77,7 @@ export class PurchasesService {
     private readonly creditLines: CreditLinesService,
     private readonly ledger: LedgerService,
     private readonly settlements: SettlementsService,
+    private readonly outbox: OutboxService,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
   ) {
@@ -94,7 +96,7 @@ export class PurchasesService {
    *  1. Validate outside the transaction (merchant, plan): cheap, no locks held.
    *  2. In ONE transaction: lock the credit line (FOR UPDATE), re-check the
    *     customer under that lock, reserve the financed amount, write the
-   *     purchase and its installments, book it in the ledger, then run
+   *     purchase and its installments, book it in the ledger, write the PurchaseCreated event, then run
    *     `beforeCommit`. Either all of it commits or none.
    * Lock order: the credit line first; the ledger only inserts rows.
    * Concurrent purchases of the same customer queue on the credit line lock,
@@ -196,6 +198,21 @@ export class PurchasesService {
       if (purchase.status === PurchaseStatus.ACTIVE) {
         await this.settlements.createForPurchase(manager, purchase);
       }
+
+      // Same transaction: if the purchase rolls back, so does the event.
+      await this.outbox.add(manager, {
+        type: 'PurchaseCreated',
+        aggregateType: 'Purchase',
+        aggregateId: purchase.id,
+        payload: {
+          purchaseId: purchase.id,
+          customerId: customer.id,
+          merchantId: merchant.id,
+          totalCents: purchase.totalCents,
+          currency: purchase.currency,
+          installmentsCount: purchase.installmentsCount,
+        },
+      });
 
       await options.beforeCommit?.(manager, purchase);
       return purchase;

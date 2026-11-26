@@ -4,6 +4,7 @@ import { CreditModule } from '../credit/credit.module.js';
 import { CustomersModule } from '../customers/customers.module.js';
 import { LedgerModule } from '../ledger/ledger.module.js';
 import { MerchantsModule } from '../merchants/merchants.module.js';
+import { OutboxModule } from '../outbox/outbox.module.js';
 import { SettlementsModule } from '../settlements/settlements.module.js';
 import {
   MerchantPurchasesController,
@@ -23,6 +24,7 @@ import { PurchaseEntity } from './infrastructure/purchase.entity.js';
     CreditModule,
     LedgerModule,
     SettlementsModule,
+    OutboxModule,
   ],
   controllers: [
     PurchasesController,
