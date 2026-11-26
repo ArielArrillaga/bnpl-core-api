@@ -9,11 +9,11 @@ and PostgreSQL.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 3 — idempotency.** Customers finance purchases at approved
-> merchants against their credit line (down payment, installment plan,
-> commission snapshot, pessimistic locking), and every purchase is protected
-> by an `Idempotency-Key`: retries never buy twice. The double-entry ledger
-> comes next (see [Roadmap](#roadmap)).
+> **Status: Stage 4 — double-entry ledger.** Customers finance purchases at
+> approved merchants against their credit line, every purchase is protected by
+> an `Idempotency-Key`, and every purchase is booked in an append-only
+> double-entry ledger whose debits always equal its credits. Payments with
+> retries come next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -44,6 +44,10 @@ retries with failure states, and reconciliation.
 - Blocked or closed customers cannot buy (`409 CUSTOMER_BLOCKED`).
 - Due dates are calendar dates in **America/Caracas**: a purchase at 22:30
   local time (02:30 UTC next day) is dated the day the customer bought.
+- Every purchase is **booked in the ledger**: the customer owes the total
+  (down payment included, since it is installment 0), the merchant is owed the
+  total minus commission, and the commission is revenue
+  ([ADR 0011](docs/adr/0011-double-entry-ledger.md)).
 - Amounts are integer **cents** (`bigint`), never floating point; leftover
   cents of a split go to the last installments (`1000 / 3 = 333, 333, 334`).
 
@@ -51,6 +55,7 @@ retries with failure states, and reconciliation.
 
 | Concern | How |
 | --- | --- |
+| Double-entry ledger | Each purchase is one `ledger_transaction` whose debits equal its credits (`DEBIT CUSTOMER_RECEIVABLE 100.00 / CREDIT MERCHANT_PAYABLE 96.50 / CREDIT COMMISSION_REVENUE 3.50`), written in the purchase transaction. Checked three times: in the domain before writing, by a **deferred constraint trigger at COMMIT** (even hand-written SQL cannot leave an unbalanced transaction), and by property tests. **Append-only**: triggers reject UPDATE, DELETE and TRUNCATE, and corrections are reversal postings. No stored balances, so posting never locks a shared row. **Test: after a burst of concurrent purchases the ledger sums to exactly 0, and each receivable equals the customer's unpaid installments** ([ADR 0011](docs/adr/0011-double-entry-ledger.md)). |
 | Retries (idempotency) | `POST /v1/purchases` requires an `Idempotency-Key`. The first request claims the key with `INSERT ... ON CONFLICT DO NOTHING`; a retry with the same request replays the stored response (`Idempotent-Replayed: true`), the same key with another body gets `422`, and a retry while the first is still running gets `409` with `Retry-After`. **The stored response commits in the same transaction as the purchase**, so a crash can never leave one without the other. Business rejections are replayed; validation errors and 5xx release the key. **Test: 10 concurrent requests with one key → exactly 1 purchase** ([ADR 0010](docs/adr/0010-idempotency-keys.md)). |
 | Money | An immutable `Money` value object over integer cents. Rates are basis points multiplied in `BigInt` and rounded half-even, and `allocate(n)` never loses a cent. Property-based tests (fast-check) check this over thousands of random amounts ([ADR 0008](docs/adr/0008-money-as-integer-cents.md)). |
 | Concurrent purchases | One transaction: `SELECT ... FOR UPDATE` on the credit line, re-check the customer under the lock, reserve the financed amount, insert purchase + installments. One global lock order (credit line first) rules out deadlocks. **Test: 20 simultaneous purchases against credit for exactly 5 → exactly 5 succeed, 15 get `INSUFFICIENT_CREDIT`, available ends at 0** ([ADR 0009](docs/adr/0009-purchase-flow-and-credit-locking.md)). |
@@ -99,6 +104,8 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `PUT /v1/admin/customers/:id/credit-line` | admin | Assign or change the limit |
 | `GET /v1/admin/merchants?status=` | admin | List merchants (e.g. approval queue) |
 | `POST /v1/admin/merchants/:id/approve` | admin | Approve with a commission |
+| `GET /v1/admin/ledger/balances?prefix=` | admin | Balance per account + whole-ledger totals |
+| `GET /v1/admin/ledger/transactions?referenceId=` | admin | Postings of one purchase (and their reversals) |
 | `GET /health/live`, `GET /health/ready` | public | Probes |
 
 ### Errors
@@ -158,6 +165,7 @@ src/
   modules/
     auth/               login, refresh rotation, registration, /me
     purchases/          purchase plan (pure domain), purchases, installments
+    ledger/             chart of accounts, postings (pure domain), balances
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
   seeds/                idempotent demo data
@@ -184,6 +192,11 @@ erDiagram
   merchants { uuid id PK; uuid user_id UK; varchar tax_id UK; int commission_bps; varchar status }
   credit_lines { uuid id PK; uuid customer_id UK; bigint limit_cents; bigint available_cents; int version }
   refresh_tokens { uuid id PK; uuid family_id; char token_hash UK; timestamptz revoked_at }
+  ledger_transactions ||--|{ ledger_entries : "debits = credits"
+  ledger_accounts ||--o{ ledger_entries : "posted to"
+  ledger_transactions { uuid id PK; varchar kind; uuid reference_id; varchar description }
+  ledger_entries { uuid id PK; uuid transaction_id FK; uuid account_id FK; varchar direction; bigint amount_cents }
+  ledger_accounts { uuid id PK; varchar code UK; varchar type }
   idempotency_keys { uuid id PK; uuid user_id; varchar scope; varchar key; char request_hash; varchar status; jsonb response_body; uuid lease_id }
 ```
 
@@ -255,7 +268,9 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   BigInt-exact products, allocation), the purchase plan generator, business
   dates across time zones and leap years, domain rules (credit reservation,
   limit changes, merchant approval), password hashing, role guard, error
-  rendering, validation, configuration, request fingerprints. **Property-based tests** (fast-check)
+  rendering, validation, configuration, request fingerprints, the chart of
+  accounts, and postings (balanced for any total and commission rate,
+  reversals mirror the original). **Property-based tests** (fast-check)
   check that allocation and installment plans always sum exactly to the
   total, for any amount.
 - **E2E** (`test/e2e`): the real `AppModule` and HTTP setup against
@@ -271,7 +286,12 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   key reuse with another body, **10 concurrent requests with one key → 1
   purchase**, keys per caller, stored business rejections, released
   validation errors, a forced failure at commit time (no purchase and no key
-  left behind), lease takeover after a crash, and expiry after 24 h.
+  left behind), lease takeover after a crash, and expiry after 24 h. Ledger:
+  the purchase posting, receivables equal to unpaid installments, nothing
+  booked for rejected or replayed purchases, **the whole ledger sums to 0
+  after concurrent purchases**, the deferred trigger rejecting a hand-written
+  unbalanced transaction at COMMIT, UPDATE/DELETE/TRUNCATE rejected, and
+  reversals (once only, never of a reversal).
 
 ## Roadmap
 
@@ -279,7 +299,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 - [x] Stage 1 — Auth (JWT + rotating refresh tokens), customers, merchants, admin credit lines
 - [x] Stage 2 — Money value object, purchases, installment plans, pessimistic locking
 - [x] Stage 3 — Idempotency keys
-- [ ] Stage 4 — Double-entry ledger
+- [x] Stage 4 — Double-entry ledger
 - [ ] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
 - [ ] Stage 6 — Delinquency: overdue installments, account blocking, late fee
 - [ ] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation

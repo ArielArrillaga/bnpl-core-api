@@ -17,6 +17,8 @@ import { Money } from '../../../common/money/money.js';
 import type { Env } from '../../../config/env.schema.js';
 import { CreditLinesService } from '../../credit/application/credit-lines.service.js';
 import { CustomersService } from '../../customers/application/customers.service.js';
+import { LedgerService } from '../../ledger/application/ledger.service.js';
+import { purchasePosting } from '../../ledger/domain/posting.js';
 import { assertCanPurchase } from '../../customers/domain/customer-status.js';
 import { MerchantsService } from '../../merchants/application/merchants.service.js';
 import { assertCanSell } from '../../merchants/domain/merchant.js';
@@ -71,6 +73,7 @@ export class PurchasesService {
     private readonly customers: CustomersService,
     private readonly merchants: MerchantsService,
     private readonly creditLines: CreditLinesService,
+    private readonly ledger: LedgerService,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
   ) {
@@ -89,8 +92,9 @@ export class PurchasesService {
    *  1. Validate outside the transaction (merchant, plan): cheap, no locks held.
    *  2. In ONE transaction: lock the credit line (FOR UPDATE), re-check the
    *     customer under that lock, reserve the financed amount, write the
-   *     purchase and its installments, then `beforeCommit`. Either all of it
-   *     commits or none.
+   *     purchase and its installments, book it in the ledger, then run
+   *     `beforeCommit`. Either all of it commits or none.
+   * Lock order: the credit line first; the ledger only inserts rows.
    * Concurrent purchases of the same customer queue on the credit line lock,
    * so together they can never exceed the available credit.
    */
@@ -174,6 +178,17 @@ export class PurchasesService {
         ),
       );
       purchase.merchant = merchant;
+
+      await this.ledger.post(
+        manager,
+        purchasePosting({
+          purchaseId: purchase.id,
+          customerId: customer.id,
+          merchantId: merchant.id,
+          total: plan.total,
+          commission: plan.commission,
+        }),
+      );
 
       await options.beforeCommit?.(manager, purchase);
       return purchase;

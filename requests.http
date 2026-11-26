@@ -213,6 +213,19 @@ Authorization: Bearer {{merchantLogin.response.body.accessToken}}
 GET {{baseUrl}}/v1/merchants/me/purchases
 Authorization: Bearer {{merchantLogin.response.body.accessToken}}
 
+### ── The ledger: the purchase booked as double entry ─────────────────────────
+### DEBIT receivable 20000 / CREDIT merchant payable 19300 / CREDIT commission 700
+GET {{baseUrl}}/v1/admin/ledger/transactions?referenceId={{purchase.response.body.id}}
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Balances per account; totals.debitsCents always equals totals.creditsCents
+GET {{baseUrl}}/v1/admin/ledger/balances
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Only the customer receivables (what each customer owes)
+GET {{baseUrl}}/v1/admin/ledger/balances?prefix=CUSTOMER_RECEIVABLE
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
 ### ── Refresh token rotation ────────────────────────────────────────────────
 
 # @name refreshed

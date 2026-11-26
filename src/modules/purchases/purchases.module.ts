@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CreditModule } from '../credit/credit.module.js';
 import { CustomersModule } from '../customers/customers.module.js';
+import { LedgerModule } from '../ledger/ledger.module.js';
 import { MerchantsModule } from '../merchants/merchants.module.js';
 import {
   MerchantPurchasesController,
@@ -18,6 +19,7 @@ import { PurchaseEntity } from './infrastructure/purchase.entity.js';
     CustomersModule,
     MerchantsModule,
     CreditModule,
+    LedgerModule,
   ],
   controllers: [
     PurchasesController,
