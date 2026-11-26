@@ -259,6 +259,47 @@ Authorization: Bearer {{adminLogin.response.body.accessToken}}
 GET {{baseUrl}}/v1/merchants/me/settlements
 Authorization: Bearer {{merchantLogin.response.body.accessToken}}
 
+### ── Delinquency: Luis (seeded) bought 20 days ago and never paid ───────────────
+
+# @name lateLogin
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "late@bnpl.local",
+  "password": "late-demo-password"
+}
+
+### Run the job now (it also runs at boot and hourly). Idempotent: run it twice.
+POST {{baseUrl}}/v1/admin/jobs/delinquency/run
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Status BLOCKED, reason DELINQUENCY
+GET {{baseUrl}}/v1/me
+Authorization: Bearer {{lateLogin.response.body.accessToken}}
+
+### One USD 5.00 late fee, PENDING
+GET {{baseUrl}}/v1/me/late-fees
+Authorization: Bearer {{lateLogin.response.body.accessToken}}
+
+### Overdue installments are marked OVERDUE
+GET {{baseUrl}}/v1/me/installments?status=OVERDUE
+Authorization: Bearer {{lateLogin.response.body.accessToken}}
+
+### Pays fee (500) + the two overdue installments (5000 + 5000) → unblocked automatically
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{lateLogin.response.body.accessToken}}
+Idempotency-Key: {{$guid}}
+Content-Type: application/json
+
+{
+  "amountCents": 10500
+}
+
+### Back to ACTIVE
+GET {{baseUrl}}/v1/me
+Authorization: Bearer {{lateLogin.response.body.accessToken}}
+
 ### ── The ledger: the purchase booked as double entry ─────────────────────────
 ### DEBIT receivable 20000 / CREDIT merchant payable 19300 / CREDIT commission 700
 GET {{baseUrl}}/v1/admin/ledger/transactions?referenceId={{purchase.response.body.id}}

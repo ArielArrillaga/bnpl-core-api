@@ -9,6 +9,9 @@ export class CustomerProfileResponse {
   documentNumber: string;
   /** @example "ACTIVE" */
   status: CustomerStatus;
+  /** Why the account is blocked, e.g. DELINQUENCY (null unless BLOCKED). */
+  blockedReason: string | null;
+  blockedAt: Date | null;
   creditLine: CreditLineResponse;
 }
 

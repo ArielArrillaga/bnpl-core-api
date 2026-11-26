@@ -195,3 +195,29 @@ export function settlementPosting(facts: {
     ],
   };
 }
+
+/**
+ * A late fee charged on a delinquent account: more owed, and revenue.
+ *
+ *   DEBIT  CUSTOMER_RECEIVABLE:c   fee
+ *   CREDIT LATE_FEE_REVENUE        fee
+ */
+export function lateFeePosting(facts: {
+  lateFeeId: string;
+  customerId: string;
+  amount: Money;
+}): Posting {
+  return {
+    kind: TransactionKind.LATE_FEE,
+    referenceId: facts.lateFeeId,
+    description: `Late fee ${facts.lateFeeId}`,
+    lines: [
+      line(
+        Accounts.customerReceivable(facts.customerId),
+        Direction.DEBIT,
+        facts.amount,
+      ),
+      line(Accounts.LATE_FEE_REVENUE, Direction.CREDIT, facts.amount),
+    ],
+  };
+}

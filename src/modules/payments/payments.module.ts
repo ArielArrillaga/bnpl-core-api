@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CreditModule } from '../credit/credit.module.js';
 import { CustomersModule } from '../customers/customers.module.js';
+import { DelinquencyModule } from '../delinquency/delinquency.module.js';
 import { LedgerModule } from '../ledger/ledger.module.js';
 import { PaymentProcessorSimModule } from '../payment-processor-sim/payment-processor-sim.module.js';
 import { PurchasesModule } from '../purchases/purchases.module.js';
@@ -23,6 +24,7 @@ import { PaymentEntity } from './infrastructure/payment.entity.js';
     PurchasesModule,
     SettlementsModule,
     LedgerModule,
+    DelinquencyModule,
     PaymentProcessorSimModule,
   ],
   controllers: [PaymentsController, MyPaymentsController],

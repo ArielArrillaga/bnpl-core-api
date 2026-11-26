@@ -9,6 +9,7 @@ import { envSchema } from './config/env.schema.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CreditModule } from './modules/credit/credit.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
+import { DelinquencyModule } from './modules/delinquency/delinquency.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { LedgerModule } from './modules/ledger/ledger.module.js';
 import { MerchantsModule } from './modules/merchants/merchants.module.js';
@@ -40,6 +41,7 @@ import { UsersModule } from './modules/users/users.module.js';
     PurchasesModule,
     SettlementsModule,
     PaymentsModule,
+    DelinquencyModule,
   ],
 })
 export class AppModule {}

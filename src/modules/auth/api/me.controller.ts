@@ -69,6 +69,8 @@ export class MeController {
       fullName: customer.fullName,
       documentNumber: customer.documentNumber,
       status: customer.status,
+      blockedReason: customer.blockedReason,
+      blockedAt: customer.blockedAt,
       creditLine: CreditLineResponse.from(line),
     };
   }

@@ -13,6 +13,8 @@ import { LedgerService } from '../../ledger/application/ledger.service.js';
 import { paymentPosting } from '../../ledger/domain/posting.js';
 import { InstallmentsService } from '../../purchases/application/installments.service.js';
 import { SettlementsService } from '../../settlements/application/settlements.service.js';
+import { DelinquencyService } from '../../delinquency/application/delinquency.service.js';
+import { LateFeesService } from '../../delinquency/application/late-fees.service.js';
 import { type BackoffPolicy, retryDelayMs } from '../domain/backoff.js';
 import {
   assertTransition,
@@ -61,6 +63,8 @@ export class PaymentsService {
     private readonly installments: InstallmentsService,
     private readonly settlements: SettlementsService,
     private readonly ledger: LedgerService,
+    private readonly lateFees: LateFeesService,
+    private readonly delinquency: DelinquencyService,
     private readonly processor: PaymentProcessor,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
@@ -101,10 +105,9 @@ export class PaymentsService {
         });
         if (existing) return { payment: existing, isNew: false };
 
-        const owed = await this.installments.outstandingCents(
-          manager,
-          customer.id,
-        );
+        const owed =
+          (await this.installments.outstandingCents(manager, customer.id)) +
+          (await this.lateFees.pendingCents(manager, customer.id));
         const inFlight = await this.inFlightCents(manager, customer.id);
         const payable = owed - inFlight;
         if (amountCents > payable) {
@@ -303,16 +306,28 @@ export class PaymentsService {
       manager,
       payment.customerId,
     );
+    const fees = await this.lateFees.lockPending(manager, payment.customerId);
     const allocations = allocatePayment(
       Money.of(payment.amountCents, payment.currency),
-      unpaid.map((i) => ({
-        targetType: AllocationTarget.INSTALLMENT,
-        targetId: i.id,
-        outstanding: Money.of(i.amountCents - i.paidCents, i.currency),
-        dueDate: i.dueDate,
-        sortKey: `${i.purchaseId}#${String(i.number).padStart(3, '0')}`,
-      })),
+      [
+        ...fees.map((fee) => ({
+          targetType: AllocationTarget.LATE_FEE,
+          targetId: fee.id,
+          outstanding: Money.of(fee.amountCents - fee.paidCents, fee.currency),
+          dueDate: fee.chargedOn,
+          sortKey: fee.id,
+        })),
+        ...unpaid.map((i) => ({
+          targetType: AllocationTarget.INSTALLMENT,
+          targetId: i.id,
+          outstanding: Money.of(i.amountCents - i.paidCents, i.currency),
+          dueDate: i.dueDate,
+          sortKey: `${i.purchaseId}#${String(i.number).padStart(3, '0')}`,
+        })),
+      ],
     );
+    const toTarget = (type: AllocationTarget) =>
+      allocations.filter((a) => a.targetType === type);
 
     const allocationRepo = manager.getRepository(PaymentAllocationEntity);
     await allocationRepo.insert(
@@ -326,10 +341,18 @@ export class PaymentsService {
       ),
     );
 
+    await this.lateFees.apply(
+      manager,
+      fees,
+      toTarget(AllocationTarget.LATE_FEE).map((a) => ({
+        lateFeeId: a.targetId,
+        amountCents: a.amount.cents,
+      })),
+    );
     const applied = await this.installments.apply(
       manager,
       unpaid,
-      allocations.map((a) => ({
+      toTarget(AllocationTarget.INSTALLMENT).map((a) => ({
         installmentId: a.targetId,
         amountCents: a.amount.cents,
       })),
@@ -353,6 +376,9 @@ export class PaymentsService {
         amount: Money.of(payment.amountCents, payment.currency),
       }),
     );
+
+    // Paid everything overdue and the late fee? The account unblocks itself.
+    await this.delinquency.releaseIfSettled(manager, payment.customerId);
 
     await manager.getRepository(PaymentEntity).update(
       { id: payment.id },

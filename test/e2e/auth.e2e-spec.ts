@@ -214,6 +214,8 @@ describe('Authentication (e2e)', () => {
           fullName: customer.fullName,
           documentNumber: customer.documentNumber,
           status: 'ACTIVE',
+          blockedReason: null,
+          blockedAt: null,
           creditLine: {
             limitCents: 0,
             availableCents: 0,

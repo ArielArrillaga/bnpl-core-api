@@ -93,6 +93,19 @@ export const envSchema = z.object({
     .max(500)
     .default(20),
 
+  // Delinquency: grace days before blocking, the late fee, and the job.
+  BLOCK_AFTER_DAYS: z.coerce.number().int().min(0).max(60).default(3),
+  LATE_FEE_CENTS: z.coerce.number().int().min(1).default(500),
+  DELINQUENCY_JOB_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  DELINQUENCY_JOB_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(3_600_000),
+
   // Simulated processor: latency and the odds of each failure mode.
   PROCESSOR_LATENCY_MS: z.coerce.number().int().min(0).default(150),
   PROCESSOR_DECLINE_RATE: z.coerce.number().min(0).max(1).default(0.05),

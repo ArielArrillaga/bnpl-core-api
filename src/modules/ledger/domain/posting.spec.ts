@@ -11,6 +11,7 @@ import {
   assertBalanced,
   type Posting,
   type PostingLine,
+  lateFeePosting,
   paymentPosting,
   purchasePosting,
   reversalPosting,
@@ -242,5 +243,21 @@ describe('paymentPosting and settlementPosting', () => {
       ['DEBIT', `MERCHANT_PAYABLE:${M}`, 9650],
       ['CREDIT', 'CASH_CLEARING', 9650],
     ]);
+  });
+});
+
+describe('lateFeePosting', () => {
+  it('adds the fee to the receivable and books it as revenue', () => {
+    const result = lateFeePosting({
+      lateFeeId: P,
+      customerId: C,
+      amount: usd(500),
+    });
+    expect(result.kind).toBe('LATE_FEE');
+    expect(summary(result.lines)).toEqual([
+      ['DEBIT', `CUSTOMER_RECEIVABLE:${C}`, 500],
+      ['CREDIT', 'LATE_FEE_REVENUE', 500],
+    ]);
+    expect(() => assertBalanced(result)).not.toThrow();
   });
 });

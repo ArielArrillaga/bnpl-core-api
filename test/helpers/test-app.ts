@@ -8,12 +8,18 @@ import { inject } from 'vitest';
 import { configureApp } from '../../src/app.setup.js';
 import { Clock } from '../../src/common/clock/clock.js';
 import { buildDataSourceOptions } from '../../src/common/database/data-source-options.js';
-import { OutcomePolicy } from '../../src/modules/payment-processor-sim/outcome-policy.js';
+import {
+  OutcomePolicy,
+  ScriptedOutcomePolicy,
+} from '../../src/modules/payment-processor-sim/outcome-policy.js';
 
 export interface TestAppOptions {
   /** Replaces the system clock, e.g. a FixedClock to control "today". */
   clock?: Clock;
-  /** Decides the simulated processor's outcomes, e.g. a ScriptedOutcomePolicy. */
+  /**
+   * Decides the simulated processor's outcomes. Defaults to approving every
+   * charge, so no suite depends on the random failure rates.
+   */
   processorOutcomes?: OutcomePolicy;
 }
 
@@ -66,6 +72,7 @@ export async function createTestApp(
     THROTTLE_AUTH_LIMIT: '10000',
     // Tests drive retries explicitly with PaymentRetryWorker.runOnce().
     PAYMENT_WORKER_ENABLED: 'false',
+    DELINQUENCY_JOB_ENABLED: 'false',
     PROCESSOR_LATENCY_MS: '0',
   });
 
@@ -76,11 +83,9 @@ export async function createTestApp(
   if (options.clock) {
     builder = builder.overrideProvider(Clock).useValue(options.clock);
   }
-  if (options.processorOutcomes) {
-    builder = builder
-      .overrideProvider(OutcomePolicy)
-      .useValue(options.processorOutcomes);
-  }
+  builder = builder
+    .overrideProvider(OutcomePolicy)
+    .useValue(options.processorOutcomes ?? new ScriptedOutcomePolicy());
   const moduleRef = await builder.compile();
 
   const app = moduleRef.createNestApplication<NestExpressApplication>({

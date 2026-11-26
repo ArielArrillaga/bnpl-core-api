@@ -9,11 +9,13 @@ and PostgreSQL.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 5 — payments.** Customers finance purchases at approved
+> **Status: Stage 6 — delinquency.** Customers finance purchases at approved
 > merchants and pay them off through a simulated processor that declines,
 > fails and times out: payments are retried with backoff and never charged
-> twice. Merchants are settled, and everything is booked in an append-only
-> double-entry ledger. Delinquency comes next (see [Roadmap](#roadmap)).
+> twice. Late customers are blocked and charged a late fee by an idempotent
+> job, and unblocked as soon as they catch up. Merchants are settled, and
+> everything is booked in an append-only double-entry ledger. The outbox and
+> reconciliation come next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -41,6 +43,12 @@ retries with failure states, and reconciliation.
   copied onto the purchase, so renegotiated rates never rewrite past sales.
   The merchant is owed `total − commission`, guaranteed even if the customer
   defaults.
+- **Delinquency**: an installment is overdue the day after its due date. When
+  the oldest one is overdue **more than 3 days** (day 4), the customer is
+  **blocked** (`409 CUSTOMER_BLOCKED` on purchases) and charged **one USD 5
+  late fee** per block. Paying the fee and everything overdue **unblocks the
+  account automatically**
+  ([ADR 0013](docs/adr/0013-delinquency-job-and-late-fees.md)).
 - Blocked or closed customers cannot buy (`409 CUSTOMER_BLOCKED`).
 - Due dates are calendar dates in **America/Caracas**: a purchase at 22:30
   local time (02:30 UTC next day) is dated the day the customer bought.
@@ -63,6 +71,7 @@ retries with failure states, and reconciliation.
 
 | Concern | How |
 | --- | --- |
+| Idempotent delinquency job | Running it twice, hourly, or on three replicas at once changes nothing the second time: only PENDING installments are marked, only ACTIVE customers are blocked (re-checked under the credit line lock), and the late fee is protected by a **partial unique index** (`UNIQUE (customer_id) WHERE status = 'PENDING'`) and booked only if its INSERT happened. One customer per transaction, credit line first. **Tests "travel in time" with a fixed clock: day 3 vs day 4, three concurrent runs → one fee** ([ADR 0013](docs/adr/0013-delinquency-job-and-late-fees.md)). |
 | Payments and retries | The processor is called **outside any database transaction**: claim the attempt (short transaction, lease), call the processor, record the outcome only if the attempt still owns the payment (`attempts` as fencing token). Our payment id is the **idempotency key sent to the processor**, so retrying after an ambiguous timeout never charges twice. Transient failures retry with **exponential backoff and jitter** (1 s, 2 s, 4 s… capped at 60 s, 5 attempts); a worker claims due payments with **`FOR UPDATE SKIP LOCKED`**, so replicas never take the same one. Crashed attempts are recovered when their lease expires. **Tests: ambiguous timeout → retried, charged exactly once; 3 concurrent workers → each payment attempted once** ([ADR 0012](docs/adr/0012-payments-retries-and-processor.md)). |
 | Double-entry ledger | Each purchase is one `ledger_transaction` whose debits equal its credits (`DEBIT CUSTOMER_RECEIVABLE 100.00 / CREDIT MERCHANT_PAYABLE 96.50 / CREDIT COMMISSION_REVENUE 3.50`), written in the purchase transaction. Checked three times: in the domain before writing, by a **deferred constraint trigger at COMMIT** (even hand-written SQL cannot leave an unbalanced transaction), and by property tests. **Append-only**: triggers reject UPDATE, DELETE and TRUNCATE, and corrections are reversal postings. No stored balances, so posting never locks a shared row. **Test: after a burst of concurrent purchases the ledger sums to exactly 0, and each receivable equals the customer's unpaid installments** ([ADR 0011](docs/adr/0011-double-entry-ledger.md)). |
 | Retries (idempotency) | `POST /v1/purchases` requires an `Idempotency-Key`. The first request claims the key with `INSERT ... ON CONFLICT DO NOTHING`; a retry with the same request replays the stored response (`Idempotent-Replayed: true`), the same key with another body gets `422`, and a retry while the first is still running gets `409` with `Retry-After`. **The stored response commits in the same transaction as the purchase**, so a crash can never leave one without the other. Business rejections are replayed; validation errors and 5xx release the key. **Test: 10 concurrent requests with one key → exactly 1 purchase** ([ADR 0010](docs/adr/0010-idempotency-keys.md)). |
@@ -112,6 +121,7 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `POST /v1/payments` | customer | Pay installments (waterfall). Requires `Idempotency-Key`. 201 succeeded, 202 retrying |
 | `GET /v1/payments/:id` | owner customer, admin | One payment with its allocations |
 | `GET /v1/me/payments` | customer | Own payments, newest first |
+| `GET /v1/me/late-fees` | customer | Own late fees |
 | `GET /v1/merchants/me/settlements` | merchant | What the merchant is owed and has been paid |
 | `GET /v1/admin/customers?email=` | admin | Find a customer |
 | `PUT /v1/admin/customers/:id/credit-line` | admin | Assign or change the limit |
@@ -121,6 +131,7 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `GET /v1/admin/ledger/transactions?referenceId=` | admin | Postings of one purchase, payment or settlement |
 | `GET /v1/admin/settlements?status=` | admin | Settlements, e.g. the PENDING payout queue |
 | `POST /v1/admin/settlements/:id/pay` | admin | Pay a merchant (simulated transfer) and book it |
+| `POST /v1/admin/jobs/delinquency/run` | admin | Run the delinquency job now (it also runs hourly) |
 | `GET /health/live`, `GET /health/ready` | public | Probes |
 
 ### Errors
@@ -184,6 +195,7 @@ src/
     payments/           state machine, backoff, waterfall (pure domain), retry worker
     payment-processor-sim/  the "external" processor: latency, failures, its own records
     settlements/        what merchants are owed and paid
+    delinquency/        overdue/block rules (pure domain), late fees, the job
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
   seeds/                idempotent demo data
@@ -223,6 +235,8 @@ erDiagram
   payment_allocations { uuid id PK; uuid payment_id FK; varchar target_type; uuid target_id; bigint amount_cents }
   merchant_settlements { uuid id PK; uuid purchase_id UK; bigint gross_cents; bigint commission_cents; bigint net_cents; varchar status }
   processor_transactions { uuid id PK; varchar reference UK; bigint amount_cents; varchar status }
+  customers ||--o{ late_fees : "charged when blocked"
+  late_fees { uuid id PK; uuid customer_id "UK where PENDING"; bigint amount_cents; bigint paid_cents; varchar status; date charged_on }
   idempotency_keys { uuid id PK; uuid user_id; varchar scope; varchar key; char request_hash; varchar status; jsonb response_body; uuid lease_id }
 ```
 
@@ -288,6 +302,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | Admin | `admin@bnpl.local` | `admin-demo-password` |
 | Customer (USD 1,000 limit) | `customer@bnpl.local` | `customer-demo-password` |
 | Merchant (active, 350 bps) | `merchant@bnpl.local` | `merchant-demo-password` |
+| Customer with a purchase 20 days overdue | `late@bnpl.local` | `late-demo-password` |
 
 ### Scripts
 
@@ -325,6 +340,9 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `PAYMENT_RETRY_BASE_MS` / `PAYMENT_RETRY_MAX_DELAY_MS` | `1000` / `60000` | Exponential backoff base and cap (with jitter) |
 | `PAYMENT_ATTEMPT_TIMEOUT_MS` | `30000` | Lease of an attempt; after it, a crashed attempt is retried |
 | `PAYMENT_WORKER_ENABLED` / `PAYMENT_WORKER_INTERVAL_MS` / `PAYMENT_WORKER_BATCH_SIZE` | `true` / `2000` / `20` | The retry worker |
+| `BLOCK_AFTER_DAYS` | `3` | Grace days: blocked when overdue more than this |
+| `LATE_FEE_CENTS` | `500` | Late fee charged once per block |
+| `DELINQUENCY_JOB_ENABLED` / `DELINQUENCY_JOB_INTERVAL_MS` | `true` / `3600000` | The (idempotent) delinquency job: at boot, then hourly |
 | `PROCESSOR_LATENCY_MS` | `150` | Simulated processor latency |
 | `PROCESSOR_DECLINE_RATE` / `PROCESSOR_FAILURE_RATE` / `PROCESSOR_AMBIGUOUS_TIMEOUT_RATE` | `0.05` / `0.1` / `0.05` | Odds of a decline, a 503, and a timeout after charging |
 
@@ -366,7 +384,11 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   workers attempting each payment once**, ten concurrent requests with one key,
   settlement payout (once) and the ledger balanced throughout. Unit tests
   cover all 36 state-machine transitions, backoff bounds and the waterfall
-  (property-based).
+  (property-based). Delinquency, travelling in time with the fixed clock:
+  overdue the day after, **day 3 grace vs day 4 blocked**, **a second run and
+  three concurrent runs charge one fee**, the partial unique index rejecting a
+  second pending fee, unblocking in one payment or step by step, a new block
+  after unblocking, and every receivable equal to installments plus fees owed.
 
 ## Roadmap
 
@@ -376,7 +398,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 - [x] Stage 3 — Idempotency keys
 - [x] Stage 4 — Double-entry ledger
 - [x] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
-- [ ] Stage 6 — Delinquency: overdue installments, account blocking, late fee
+- [x] Stage 6 — Delinquency: overdue installments, account blocking, late fee
 - [ ] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation
 - [ ] Stage 8 — Production: Docker image, metrics, deploy to Cloud Run
 
