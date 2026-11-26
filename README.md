@@ -9,10 +9,10 @@ and PostgreSQL.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 1 — identity and credit lines.** Customers and merchants sign
-> up, authenticate with short-lived JWTs and rotating refresh tokens, and
-> admins assign credit limits and approve merchants. Purchases come next (see
-> [Roadmap](#roadmap)).
+> **Status: Stage 2 — installment purchases.** Customers finance purchases at
+> approved merchants against their credit line: down payment, installment
+> plan, merchant commission snapshot, all under pessimistic locking. Payments
+> and idempotency come next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -31,13 +31,28 @@ retries with failure states, and reconciliation.
 - **Merchants** sign up themselves and stay `PENDING_APPROVAL` until an admin
   approves them with their negotiated **commission** in basis points
   (350 bps = 3.50 %).
-- Amounts are integer **cents** (`bigint`), never floating point.
+- **Purchases**: a customer finances a purchase at an `ACTIVE` merchant in **3 or
+  6 installments every 14 days**, after a **25 % down payment** (installment 0,
+  due on the purchase date). Only the **financed** amount (total − down
+  payment) is taken from the credit line. No interest is charged to the
+  customer; the business earns the merchant's commission.
+- The **commission is a snapshot**: `round_half_even(total × bps / 10000)`,
+  copied onto the purchase, so renegotiated rates never rewrite past sales.
+  The merchant is owed `total − commission`, guaranteed even if the customer
+  defaults.
+- Blocked or closed customers cannot buy (`409 CUSTOMER_BLOCKED`).
+- Due dates are calendar dates in **America/Caracas**: a purchase at 22:30
+  local time (02:30 UTC next day) is dated the day the customer bought.
+- Amounts are integer **cents** (`bigint`), never floating point; leftover
+  cents of a split go to the last installments (`1000 / 3 = 333, 333, 334`).
 
 ## Financial correctness (so far)
 
 | Concern | How |
 | --- | --- |
-| Invariants in the database | CHECK constraints keep `0 <= available <= limit`, the commission between 0 and 10000 bps and required once a merchant is active, and the customer status consistent with `blocked_at`. They hold even for writes that bypass the code. |
+| Money | An immutable `Money` value object over integer cents. Rates are basis points multiplied in `BigInt` and rounded half-even, and `allocate(n)` never loses a cent. Property-based tests (fast-check) check this over thousands of random amounts ([ADR 0008](docs/adr/0008-money-as-integer-cents.md)). |
+| Concurrent purchases | One transaction: `SELECT ... FOR UPDATE` on the credit line, re-check the customer under the lock, reserve the financed amount, insert purchase + installments. One global lock order (credit line first) rules out deadlocks. **Test: 20 simultaneous purchases against credit for exactly 5 → exactly 5 succeed, 15 get `INSUFFICIENT_CREDIT`, available ends at 0** ([ADR 0009](docs/adr/0009-purchase-flow-and-credit-locking.md)). |
+| Invariants in the database | CHECK constraints keep `0 <= available <= limit`, `financed = total − down payment`, `0 <= paid <= amount` on installments, `PAID` exactly when fully paid, the commission between 0 and 10000 bps and required once a merchant is active, and the customer status consistent with `blocked_at`. They hold even for writes that bypass the code. |
 | Concurrency on credit | Limit changes run under `SELECT ... FOR UPDATE` on the credit line, with `@VersionColumn` as a second defence. A test fires concurrent changes and checks the amount in use is never lost. |
 | Race-free uniqueness | Email, document number and tax id are enforced by named unique constraints. The code inserts and maps the violation to a 409 instead of "check, then insert" (a test races 5 identical sign-ups: exactly one wins). |
 | Atomic multi-table writes | Registration creates user, profile and credit line in one transaction, passing the `EntityManager` explicitly ([ADR 0005](docs/adr/0005-explicit-transaction-propagation.md)). |
@@ -73,6 +88,11 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `POST /v1/auth/logout` | public | Revoke the refresh token family |
 | `GET /v1/me` | any user | Profile, status and credit line / merchant data |
 | `GET /v1/me/credit-line` | customer | Own credit line |
+| `POST /v1/purchases` | customer | Finance a purchase (down payment + installment plan) |
+| `GET /v1/purchases/:id` | owner customer, merchant, admin | One purchase (404 for anyone else) |
+| `GET /v1/me/purchases?limit=&cursor=` | customer | Own purchases, newest first, cursor-paginated |
+| `GET /v1/me/installments?status=` | customer | Own installment calendar |
+| `GET /v1/merchants/me/purchases` | merchant | Own sales with commission and net amount |
 | `GET /v1/admin/customers?email=` | admin | Find a customer |
 | `PUT /v1/admin/customers/:id/credit-line` | admin | Assign or change the limit |
 | `GET /v1/admin/merchants?status=` | admin | List merchants (e.g. approval queue) |
@@ -108,8 +128,8 @@ one HTTP status, enforced at compile time
 | `UNAUTHORIZED`, `INVALID_CREDENTIALS` | 401 |
 | `FORBIDDEN` | 403 |
 | `NOT_FOUND` | 404 |
-| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION` | 409 |
-| `CREDIT_LIMIT_BELOW_USED` | 422 |
+| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED` | 409 |
+| `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE` | 422 |
 | `RATE_LIMITED` | 429 |
 | `INTERNAL_ERROR` | 500 |
 
@@ -127,12 +147,14 @@ src/
   config/               environment schema (zod)
   common/
     auth/               roles, @Public/@Roles/@CurrentUser, global guards
-    clock/              injectable Clock (tests control time)
+    clock/              injectable Clock, business dates in America/Caracas
+    money/              Money value object (cents, half-even, allocate)
     database/           DataSource options, bigint transformer, pg error mapping
     errors/             error codes → status, AppError, RFC 9457 filter
     logging/ · rate-limit/ · validation/
   modules/
     auth/               login, refresh rotation, registration, /me
+    purchases/          purchase plan (pure domain), purchases, installments
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
   seeds/                idempotent demo data
@@ -148,7 +170,12 @@ erDiagram
   users ||--o| merchants : "has profile"
   users ||--o{ refresh_tokens : "signs in"
   customers ||--|| credit_lines : owns
+  customers ||--o{ purchases : makes
+  merchants ||--o{ purchases : sells
+  purchases ||--|{ installments : "paid in"
   users { uuid id PK; varchar email UK; varchar role }
+  purchases { uuid id PK; bigint total_cents; bigint down_payment_cents; bigint financed_cents; int commission_bps; bigint commission_cents; varchar status }
+  installments { uuid id PK; uuid purchase_id FK; smallint number; bigint amount_cents; bigint paid_cents; date due_date; varchar status }
   customers { uuid id PK; uuid user_id UK; varchar document_number UK; varchar status }
   merchants { uuid id PK; uuid user_id UK; varchar tax_id UK; int commission_bps; varchar status }
   credit_lines { uuid id PK; uuid customer_id UK; bigint limit_cents; bigint available_cents; int version }
@@ -159,7 +186,7 @@ erDiagram
 
 Node.js 24 LTS · TypeScript (strict) · NestJS 12 on Express · PostgreSQL 17 ·
 TypeORM · Passport JWT · argon2id · zod · class-validator · pino · Terminus ·
-Swagger · Vitest · Testcontainers · Docker Compose · GitHub Actions.
+Swagger · Vitest · fast-check · Testcontainers · Docker Compose · GitHub Actions.
 Tooling decisions: [ADR 0002](docs/adr/0002-nestjs-12-esm-vitest-oxlint.md).
 
 ## Getting started
@@ -210,24 +237,36 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `JWT_ACCESS_TTL_SECONDS` | `900` | Access token lifetime |
 | `REFRESH_TOKEN_TTL_DAYS` | `30` | Refresh token lifetime |
 | `THROTTLE_LIMIT` / `THROTTLE_AUTH_LIMIT` | `100` / `10` | Requests per minute per IP (global / auth) |
+| `BUSINESS_TIMEZONE` | `America/Caracas` | Time zone of the business calendar (due dates) |
+| `ALLOWED_INSTALLMENT_COUNTS` | `3,6` | Installment plans on offer |
+| `INSTALLMENT_INTERVAL_DAYS` | `14` | Days between installments |
+| `DOWN_PAYMENT_BPS` | `2500` | Down payment as basis points of the total (25 %) |
 
 ## Testing
 
-- **Unit** (`src/**/*.spec.ts`): domain rules (credit limit reassignment,
-  merchant approval), password hashing, role guard, error rendering,
-  validation, configuration, bigint conversion.
+- **Unit** (`src/**/*.spec.ts`): `Money` (half-even rounding tables,
+  BigInt-exact products, allocation), the purchase plan generator, business
+  dates across time zones and leap years, domain rules (credit reservation,
+  limit changes, merchant approval), password hashing, role guard, error
+  rendering, validation, configuration. **Property-based tests** (fast-check)
+  check that allocation and installment plans always sum exactly to the
+  total, for any amount.
 - **E2E** (`test/e2e`): the real `AppModule` and HTTP setup against
   PostgreSQL 17. One container is shared by the whole run and each test file
   gets its own database. Covers registration (including races), login
   without account enumeration, refresh rotation and reuse detection, logout,
   role checks, credit limit changes under concurrency, database CHECK
   constraints, merchant approval races, and readiness with pending migrations.
+  Purchases are tested with a fixed clock: plan and due dates, Caracas vs UTC
+  dates, insufficient credit, blocked customers, inactive merchants, the
+  commission snapshot, 404s on other people's purchases, cursor pagination,
+  and **20 concurrent purchases against credit for 5**.
 
 ## Roadmap
 
 - [x] Stage 0 — Project foundation
 - [x] Stage 1 — Auth (JWT + rotating refresh tokens), customers, merchants, admin credit lines
-- [ ] Stage 2 — Money value object, purchases, installment plans, pessimistic locking
+- [x] Stage 2 — Money value object, purchases, installment plans, pessimistic locking
 - [ ] Stage 3 — Idempotency keys
 - [ ] Stage 4 — Double-entry ledger
 - [ ] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements

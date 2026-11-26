@@ -40,3 +40,29 @@ export function reassignLimit(
 
   return { limitCents: newLimitCents, availableCents };
 }
+
+/** Takes `amountCents` out of available credit for a purchase. */
+export function reserve(
+  current: CreditBalance,
+  amountCents: number,
+): CreditBalance {
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+    throw new AppError(
+      ErrorCode.VALIDATION_ERROR,
+      'A credit reservation must be a positive whole number of cents.',
+    );
+  }
+
+  if (amountCents > current.availableCents) {
+    throw new AppError(
+      ErrorCode.INSUFFICIENT_CREDIT,
+      'Available credit is lower than the financed amount.',
+      { availableCents: current.availableCents, requestedCents: amountCents },
+    );
+  }
+
+  return {
+    limitCents: current.limitCents,
+    availableCents: current.availableCents - amountCents,
+  };
+}

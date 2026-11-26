@@ -20,7 +20,29 @@ describe('envSchema', () => {
       REFRESH_TOKEN_TTL_DAYS: 30,
       THROTTLE_LIMIT: 100,
       THROTTLE_AUTH_LIMIT: 10,
+      BUSINESS_TIMEZONE: 'America/Caracas',
+      ALLOWED_INSTALLMENT_COUNTS: [3, 6],
+      INSTALLMENT_INTERVAL_DAYS: 14,
+      DOWN_PAYMENT_BPS: 2500,
     });
+  });
+
+  it('parses the allowed installment counts and rejects nonsense', () => {
+    expect(
+      envSchema.parse({ ...validEnv, ALLOWED_INSTALLMENT_COUNTS: '2, 4,12' })
+        .ALLOWED_INSTALLMENT_COUNTS,
+    ).toEqual([2, 4, 12]);
+    expect(
+      envSchema.safeParse({ ...validEnv, ALLOWED_INSTALLMENT_COUNTS: '3,x' })
+        .success,
+    ).toBe(false);
+  });
+
+  it('rejects an unknown business time zone', () => {
+    expect(
+      envSchema.safeParse({ ...validEnv, BUSINESS_TIMEZONE: 'Nowhere/City' })
+        .success,
+    ).toBe(false);
   });
 
   it('coerces PORT from string', () => {

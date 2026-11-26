@@ -1,7 +1,41 @@
 import { AppError } from '../../../common/errors/app-error.js';
-import { reassignLimit, usedCents } from './credit-line.js';
+import { reassignLimit, reserve, usedCents } from './credit-line.js';
 
 describe('credit line', () => {
+  describe('reserve', () => {
+    it('takes the amount out of available credit', () => {
+      expect(
+        reserve({ limitCents: 10_000, availableCents: 8000 }, 3000),
+      ).toEqual({ limitCents: 10_000, availableCents: 5000 });
+    });
+
+    it('allows using the last cent', () => {
+      expect(
+        reserve({ limitCents: 10_000, availableCents: 3000 }, 3000)
+          .availableCents,
+      ).toBe(0);
+    });
+
+    it('rejects more than available with INSUFFICIENT_CREDIT', () => {
+      const error = catchError(() =>
+        reserve({ limitCents: 10_000, availableCents: 3000 }, 3001),
+      );
+
+      expect(error.code).toBe('INSUFFICIENT_CREDIT');
+      expect(error.extensions).toEqual({
+        availableCents: 3000,
+        requestedCents: 3001,
+      });
+    });
+
+    it.each([0, -1, 0.5])('rejects a non-positive amount (%s)', (amount) => {
+      expect(
+        catchError(() => reserve({ limitCents: 1, availableCents: 1 }, amount))
+          .code,
+      ).toBe('VALIDATION_ERROR');
+    });
+  });
+
   it('derives used credit from limit and available', () => {
     expect(usedCents({ limitCents: 100_000, availableCents: 25_000 })).toBe(
       75_000,

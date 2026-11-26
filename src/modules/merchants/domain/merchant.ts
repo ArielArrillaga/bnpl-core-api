@@ -37,3 +37,14 @@ export function assertCanApprove(
     );
   }
 }
+
+/** Only an approved, active merchant can sell: it has an agreed commission. */
+export function assertCanSell(status: MerchantStatus): void {
+  if (status !== MerchantStatus.ACTIVE) {
+    throw new AppError(
+      ErrorCode.MERCHANT_NOT_ACTIVE,
+      `The merchant is ${status} and cannot sell.`,
+      { merchantStatus: status },
+    );
+  }
+}

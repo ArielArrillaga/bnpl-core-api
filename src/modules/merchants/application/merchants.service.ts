@@ -35,6 +35,10 @@ export class MerchantsService {
     return this.merchants.findOneBy({ userId });
   }
 
+  findById(id: string): Promise<MerchantEntity | null> {
+    return this.merchants.findOneBy({ id });
+  }
+
   list(status?: MerchantStatus): Promise<MerchantEntity[]> {
     return this.merchants.find({
       where: status ? { status } : {},

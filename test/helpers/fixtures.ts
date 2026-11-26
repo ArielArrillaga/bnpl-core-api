@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { RegistrationService } from '../../src/modules/auth/application/registration.service.js';
+import { CreditLinesService } from '../../src/modules/credit/application/credit-lines.service.js';
+import { MerchantsService } from '../../src/modules/merchants/application/merchants.service.js';
 import { login } from './test-app.js';
 
 export const PASSWORD = 'correct horse battery staple';
@@ -65,4 +67,24 @@ export async function createAdmin(app: NestExpressApplication) {
     .get(RegistrationService)
     .registerAdmin({ email, password: PASSWORD });
   return { email, ...(await login(app, email, PASSWORD)) };
+}
+
+/** A customer with a credit limit already assigned. */
+export async function customerWithCredit(
+  app: NestExpressApplication,
+  limitCents: number,
+) {
+  const customer = await registerCustomer(app);
+  await app.get(CreditLinesService).setLimit(customer.customerId, limitCents);
+  return customer;
+}
+
+/** An approved merchant, ready to sell. */
+export async function activeMerchant(
+  app: NestExpressApplication,
+  commissionBps = 350,
+) {
+  const merchant = await registerMerchant(app);
+  await app.get(MerchantsService).approve(merchant.merchantId, commissionBps);
+  return merchant;
 }

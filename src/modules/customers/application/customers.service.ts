@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { type EntityManager, Repository } from 'typeorm';
+import { AppError } from '../../../common/errors/app-error.js';
+import { ErrorCode } from '../../../common/errors/error-code.js';
 import { CreditLinesService } from '../../credit/application/credit-lines.service.js';
 import { CustomerStatus } from '../domain/customer-status.js';
 import { CustomerEntity } from '../infrastructure/customer.entity.js';
@@ -44,5 +46,17 @@ export class CustomersService {
       where: { user: { email } },
       relations: { user: true },
     });
+  }
+
+  /** Reads the customer inside the caller's transaction (after the caller took its locks). */
+  async getInTransaction(
+    manager: EntityManager,
+    id: string,
+  ): Promise<CustomerEntity> {
+    const customer = await manager.findOneBy(CustomerEntity, { id });
+    if (!customer) {
+      throw new AppError(ErrorCode.NOT_FOUND, 'Customer not found.');
+    }
+    return customer;
   }
 }

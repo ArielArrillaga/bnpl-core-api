@@ -6,7 +6,13 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { inject } from 'vitest';
 import { configureApp } from '../../src/app.setup.js';
+import { Clock } from '../../src/common/clock/clock.js';
 import { buildDataSourceOptions } from '../../src/common/database/data-source-options.js';
+
+export interface TestAppOptions {
+  /** Replaces the system clock, e.g. a FixedClock to control "today". */
+  clock?: Clock;
+}
 
 /** A fresh, empty database in the shared container, isolated from other test files. */
 export async function createTestDatabase(): Promise<string> {
@@ -45,13 +51,14 @@ export async function runMigrations(databaseUrl: string): Promise<void> {
 /** Boots the real AppModule with the production HTTP setup against `databaseUrl`. */
 export async function createTestApp(
   databaseUrl: string,
+  options: TestAppOptions = {},
 ): Promise<NestExpressApplication> {
   Object.assign(process.env, {
     NODE_ENV: 'test',
     LOG_LEVEL: 'silent',
     DATABASE_URL: databaseUrl,
     JWT_ACCESS_SECRET: randomBytes(32).toString('base64'),
-    // Suites log in many times per minute; rate limiting has its own test.
+    // Suites log in many times per minute: keep the limits out of the way.
     THROTTLE_LIMIT: '10000',
     THROTTLE_AUTH_LIMIT: '10000',
   });
@@ -59,9 +66,11 @@ export async function createTestApp(
   // ConfigModule.forRoot() validates the environment when app.module is first
   // imported, so it must be imported only after the variables above are set.
   const { AppModule } = await import('../../src/app.module.js');
-  const moduleRef = await Test.createTestingModule({
-    imports: [AppModule],
-  }).compile();
+  let builder = Test.createTestingModule({ imports: [AppModule] });
+  if (options.clock) {
+    builder = builder.overrideProvider(Clock).useValue(options.clock);
+  }
+  const moduleRef = await builder.compile();
 
   const app = moduleRef.createNestApplication<NestExpressApplication>({
     bufferLogs: true,
@@ -72,10 +81,12 @@ export async function createTestApp(
 }
 
 /** Fresh database + migrations + app: the usual starting point of a suite. */
-export async function createMigratedTestApp(): Promise<NestExpressApplication> {
+export async function createMigratedTestApp(
+  options: TestAppOptions = {},
+): Promise<NestExpressApplication> {
   const databaseUrl = await createTestDatabase();
   await runMigrations(databaseUrl);
-  return createTestApp(databaseUrl);
+  return createTestApp(databaseUrl, options);
 }
 
 export async function login(

@@ -100,6 +100,77 @@ Content-Type: application/json
   "commissionBps": 200
 }
 
+### ── María buys USD 200.00 in 3 installments at Tienda Nova ─────────────────
+### 25 % down payment (USD 50.00, due today) + 3 × USD 50.00 every 14 days.
+### Only the financed USD 150.00 is taken from her USD 500.00 line.
+
+# @name purchase
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 20000,
+  "installmentsCount": 3,
+  "externalReference": "NOVA-0001"
+}
+
+### Credit after the purchase: available 35000, used 15000
+GET {{baseUrl}}/v1/me/credit-line
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### Her installment calendar
+GET {{baseUrl}}/v1/me/installments?status=PENDING
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### Her purchases (cursor pagination, newest first)
+GET {{baseUrl}}/v1/me/purchases?limit=10
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### Too much for her remaining credit → 422 INSUFFICIENT_CREDIT
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 100000,
+  "installmentsCount": 6
+}
+
+### A 4-installment plan is not offered → 422 INVALID_PLAN
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 1000,
+  "installmentsCount": 4
+}
+
+### The merchant sees the sale with its 3.50 % commission and the net it is owed
+
+# @name merchantLogin
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "ventas@tiendanova.example",
+  "password": "tienda-nova-password"
+}
+
+###
+
+GET {{baseUrl}}/v1/purchases/{{purchase.response.body.id}}
+Authorization: Bearer {{merchantLogin.response.body.accessToken}}
+
+###
+
+GET {{baseUrl}}/v1/merchants/me/purchases
+Authorization: Bearer {{merchantLogin.response.body.accessToken}}
+
 ### ── Refresh token rotation ────────────────────────────────────────────────
 
 # @name refreshed

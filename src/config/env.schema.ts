@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isValidTimeZone } from '../common/clock/business-date.js';
 
 const commaSeparatedList = z
   .string()
@@ -33,6 +34,28 @@ export const envSchema = z.object({
   // Requests per minute and per IP: global, and stricter on /v1/auth.
   THROTTLE_LIMIT: z.coerce.number().int().positive().default(100),
   THROTTLE_AUTH_LIMIT: z.coerce.number().int().positive().default(10),
+
+  // Business calendar: due dates and "today" are computed in this zone.
+  BUSINESS_TIMEZONE: z
+    .string()
+    .default('America/Caracas')
+    .refine(isValidTimeZone, 'must be an IANA time zone'),
+
+  // Installment plans offered to customers.
+  ALLOWED_INSTALLMENT_COUNTS: z
+    .string()
+    .default('3,6')
+    .transform((value, ctx) => {
+      const counts = value.split(',').map((item) => Number(item.trim()));
+      if (counts.some((n) => !Number.isInteger(n) || n < 1 || n > 24)) {
+        ctx.addIssue({ code: 'custom', message: 'must be integers 1-24' });
+        return z.NEVER;
+      }
+      return counts;
+    }),
+  INSTALLMENT_INTERVAL_DAYS: z.coerce.number().int().min(1).max(60).default(14),
+  /** Down payment collected at checkout, in basis points of the total (2500 = 25 %). */
+  DOWN_PAYMENT_BPS: z.coerce.number().int().min(0).max(9999).default(2500),
 });
 
 export type Env = z.infer<typeof envSchema>;
