@@ -9,10 +9,11 @@ and PostgreSQL.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 2 — installment purchases.** Customers finance purchases at
-> approved merchants against their credit line: down payment, installment
-> plan, merchant commission snapshot, all under pessimistic locking. Payments
-> and idempotency come next (see [Roadmap](#roadmap)).
+> **Status: Stage 3 — idempotency.** Customers finance purchases at approved
+> merchants against their credit line (down payment, installment plan,
+> commission snapshot, pessimistic locking), and every purchase is protected
+> by an `Idempotency-Key`: retries never buy twice. The double-entry ledger
+> comes next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -50,6 +51,7 @@ retries with failure states, and reconciliation.
 
 | Concern | How |
 | --- | --- |
+| Retries (idempotency) | `POST /v1/purchases` requires an `Idempotency-Key`. The first request claims the key with `INSERT ... ON CONFLICT DO NOTHING`; a retry with the same request replays the stored response (`Idempotent-Replayed: true`), the same key with another body gets `422`, and a retry while the first is still running gets `409` with `Retry-After`. **The stored response commits in the same transaction as the purchase**, so a crash can never leave one without the other. Business rejections are replayed; validation errors and 5xx release the key. **Test: 10 concurrent requests with one key → exactly 1 purchase** ([ADR 0010](docs/adr/0010-idempotency-keys.md)). |
 | Money | An immutable `Money` value object over integer cents. Rates are basis points multiplied in `BigInt` and rounded half-even, and `allocate(n)` never loses a cent. Property-based tests (fast-check) check this over thousands of random amounts ([ADR 0008](docs/adr/0008-money-as-integer-cents.md)). |
 | Concurrent purchases | One transaction: `SELECT ... FOR UPDATE` on the credit line, re-check the customer under the lock, reserve the financed amount, insert purchase + installments. One global lock order (credit line first) rules out deadlocks. **Test: 20 simultaneous purchases against credit for exactly 5 → exactly 5 succeed, 15 get `INSUFFICIENT_CREDIT`, available ends at 0** ([ADR 0009](docs/adr/0009-purchase-flow-and-credit-locking.md)). |
 | Invariants in the database | CHECK constraints keep `0 <= available <= limit`, `financed = total − down payment`, `0 <= paid <= amount` on installments, `PAID` exactly when fully paid, the commission between 0 and 10000 bps and required once a merchant is active, and the customer status consistent with `blocked_at`. They hold even for writes that bypass the code. |
@@ -88,7 +90,7 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `POST /v1/auth/logout` | public | Revoke the refresh token family |
 | `GET /v1/me` | any user | Profile, status and credit line / merchant data |
 | `GET /v1/me/credit-line` | customer | Own credit line |
-| `POST /v1/purchases` | customer | Finance a purchase (down payment + installment plan) |
+| `POST /v1/purchases` | customer | Finance a purchase (down payment + installment plan). Requires `Idempotency-Key` |
 | `GET /v1/purchases/:id` | owner customer, merchant, admin | One purchase (404 for anyone else) |
 | `GET /v1/me/purchases?limit=&cursor=` | customer | Own purchases, newest first, cursor-paginated |
 | `GET /v1/me/installments?status=` | customer | Own installment calendar |
@@ -124,12 +126,12 @@ one HTTP status, enforced at compile time
 
 | Code | Status |
 | --- | --- |
-| `VALIDATION_ERROR` | 400 |
+| `VALIDATION_ERROR`, `IDEMPOTENCY_KEY_MISSING` | 400 |
 | `UNAUTHORIZED`, `INVALID_CREDENTIALS` | 401 |
 | `FORBIDDEN` | 403 |
 | `NOT_FOUND` | 404 |
-| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED` | 409 |
-| `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE` | 422 |
+| `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED`, `REQUEST_IN_PROGRESS` | 409 |
+| `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE`, `IDEMPOTENCY_KEY_REUSED` | 422 |
 | `RATE_LIMITED` | 429 |
 | `INTERNAL_ERROR` | 500 |
 
@@ -151,6 +153,7 @@ src/
     money/              Money value object (cents, half-even, allocate)
     database/           DataSource options, bigint transformer, pg error mapping
     errors/             error codes → status, AppError, RFC 9457 filter
+    idempotency/        @Idempotent(), interceptor, idempotency_keys
     logging/ · rate-limit/ · validation/
   modules/
     auth/               login, refresh rotation, registration, /me
@@ -169,6 +172,7 @@ erDiagram
   users ||--o| customers : "has profile"
   users ||--o| merchants : "has profile"
   users ||--o{ refresh_tokens : "signs in"
+  users ||--o{ idempotency_keys : retries
   customers ||--|| credit_lines : owns
   customers ||--o{ purchases : makes
   merchants ||--o{ purchases : sells
@@ -180,6 +184,7 @@ erDiagram
   merchants { uuid id PK; uuid user_id UK; varchar tax_id UK; int commission_bps; varchar status }
   credit_lines { uuid id PK; uuid customer_id UK; bigint limit_cents; bigint available_cents; int version }
   refresh_tokens { uuid id PK; uuid family_id; char token_hash UK; timestamptz revoked_at }
+  idempotency_keys { uuid id PK; uuid user_id; varchar scope; varchar key; char request_hash; varchar status; jsonb response_body; uuid lease_id }
 ```
 
 ## Tech stack
@@ -241,6 +246,8 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `ALLOWED_INSTALLMENT_COUNTS` | `3,6` | Installment plans on offer |
 | `INSTALLMENT_INTERVAL_DAYS` | `14` | Days between installments |
 | `DOWN_PAYMENT_BPS` | `2500` | Down payment as basis points of the total (25 %) |
+| `IDEMPOTENCY_TTL_HOURS` | `24` | How long an `Idempotency-Key` is remembered |
+| `IDEMPOTENCY_LEASE_SECONDS` | `30` | After this, a key whose request crashed may be taken over by a retry |
 
 ## Testing
 
@@ -248,7 +255,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   BigInt-exact products, allocation), the purchase plan generator, business
   dates across time zones and leap years, domain rules (credit reservation,
   limit changes, merchant approval), password hashing, role guard, error
-  rendering, validation, configuration. **Property-based tests** (fast-check)
+  rendering, validation, configuration, request fingerprints. **Property-based tests** (fast-check)
   check that allocation and installment plans always sum exactly to the
   total, for any amount.
 - **E2E** (`test/e2e`): the real `AppModule` and HTTP setup against
@@ -260,14 +267,18 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   Purchases are tested with a fixed clock: plan and due dates, Caracas vs UTC
   dates, insufficient credit, blocked customers, inactive merchants, the
   commission snapshot, 404s on other people's purchases, cursor pagination,
-  and **20 concurrent purchases against credit for 5**.
+  and **20 concurrent purchases against credit for 5**. Idempotency: replay,
+  key reuse with another body, **10 concurrent requests with one key → 1
+  purchase**, keys per caller, stored business rejections, released
+  validation errors, a forced failure at commit time (no purchase and no key
+  left behind), lease takeover after a crash, and expiry after 24 h.
 
 ## Roadmap
 
 - [x] Stage 0 — Project foundation
 - [x] Stage 1 — Auth (JWT + rotating refresh tokens), customers, merchants, admin credit lines
 - [x] Stage 2 — Money value object, purchases, installment plans, pessimistic locking
-- [ ] Stage 3 — Idempotency keys
+- [x] Stage 3 — Idempotency keys
 - [ ] Stage 4 — Double-entry ledger
 - [ ] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
 - [ ] Stage 6 — Delinquency: overdue installments, account blocking, late fee

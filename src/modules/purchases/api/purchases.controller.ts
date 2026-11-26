@@ -17,6 +17,11 @@ import {
 import type { AuthenticatedUser } from '../../../common/auth/authenticated-user.js';
 import { CurrentUser, Roles } from '../../../common/auth/decorators.js';
 import { Role } from '../../../common/auth/role.js';
+import {
+  CurrentIdempotencyClaim,
+  Idempotent,
+} from '../../../common/idempotency/idempotent.decorator.js';
+import type { IdempotencyClaim } from '../../../common/idempotency/idempotency.service.js';
 import { PurchasesService } from '../application/purchases.service.js';
 import {
   CreatePurchaseDto,
@@ -40,14 +45,24 @@ export class PurchasesController {
    * Finance a purchase at an active merchant. Reserves the financed amount
    * (total − down payment) from the customer's credit line and creates the
    * installment plan.
+   *
+   * Requires an `Idempotency-Key`: a retry with the same key returns the
+   * original response (`Idempotent-Replayed: true`) and never buys twice.
    */
   @Post()
   @Roles(Role.CUSTOMER)
+  @Idempotent()
   async create(
     @CurrentUser() user: AuthenticatedUser,
     @Body() body: CreatePurchaseDto,
+    @CurrentIdempotencyClaim() claim: IdempotencyClaim,
   ): Promise<CustomerPurchaseResponse> {
-    const purchase = await this.purchases.create(user.id, body);
+    const purchase = await this.purchases.create(user.id, body, {
+      // The stored response commits in the same transaction as the purchase:
+      // there is never a purchase without its key, nor a key without it.
+      beforeCommit: (manager, created) =>
+        claim.complete(manager, CustomerPurchaseResponse.from(created)),
+    });
     return CustomerPurchaseResponse.from(purchase);
   }
 

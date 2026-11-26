@@ -24,7 +24,10 @@ export function buildDataSourceOptions(databaseUrl: string): DataSourceOptions {
   return {
     type: 'postgres',
     url: databaseUrl,
-    entities: [join(srcRoot, 'modules', '**', `*.entity.${ext}`)],
+    entities: [
+      join(srcRoot, 'modules', '**', `*.entity.${ext}`),
+      join(srcRoot, 'common', '**', `*.entity.${ext}`),
+    ],
     migrations: [join(srcRoot, 'migrations', `*.${ext}`)],
     migrationsTableName: MIGRATIONS_TABLE,
     migrationsRun: false,

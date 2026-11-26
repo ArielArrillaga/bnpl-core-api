@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ClockModule } from './common/clock/clock.module.js';
 import { DatabaseModule } from './common/database/database.module.js';
+import { IdempotencyModule } from './common/idempotency/idempotency.module.js';
 import { LoggingModule } from './common/logging/logging.module.js';
 import { RateLimitModule } from './common/rate-limit/rate-limit.module.js';
 import { envSchema } from './config/env.schema.js';
@@ -26,6 +27,7 @@ import { UsersModule } from './modules/users/users.module.js';
     // Global guards run in module order: rate limit, then authentication, then roles.
     RateLimitModule,
     AuthModule,
+    IdempotencyModule,
     HealthModule,
     UsersModule,
     CustomersModule,

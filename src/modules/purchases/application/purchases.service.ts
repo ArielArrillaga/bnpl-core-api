@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import {
   DataSource,
+  type EntityManager,
   type FindOptionsWhere,
   In,
   LessThan,
@@ -33,6 +34,17 @@ export interface CreatePurchaseInput {
   totalCents: number;
   installmentsCount: number;
   externalReference?: string;
+}
+
+export interface CreatePurchaseOptions {
+  /**
+   * Runs inside the purchase transaction, after the purchase is written: work
+   * that must commit or roll back with it (e.g. storing the idempotent response).
+   */
+  beforeCommit?: (
+    manager: EntityManager,
+    purchase: PurchaseEntity,
+  ) => Promise<void>;
 }
 
 export interface Page<T> {
@@ -77,13 +89,15 @@ export class PurchasesService {
    *  1. Validate outside the transaction (merchant, plan): cheap, no locks held.
    *  2. In ONE transaction: lock the credit line (FOR UPDATE), re-check the
    *     customer under that lock, reserve the financed amount, write the
-   *     purchase and its installments. Either all of it commits or none.
+   *     purchase and its installments, then `beforeCommit`. Either all of it
+   *     commits or none.
    * Concurrent purchases of the same customer queue on the credit line lock,
    * so together they can never exceed the available credit.
    */
   async create(
     userId: string,
     input: CreatePurchaseInput,
+    options: CreatePurchaseOptions = {},
   ): Promise<PurchaseEntity> {
     const customer = await this.customers.findByUserId(userId);
     if (!customer) {
@@ -160,6 +174,8 @@ export class PurchasesService {
         ),
       );
       purchase.merchant = merchant;
+
+      await options.beforeCommit?.(manager, purchase);
       return purchase;
     });
   }

@@ -19,7 +19,11 @@ export function configureApp(app: NestExpressApplication): void {
   app.use(helmet());
 
   const origins = config.get('CORS_ORIGINS', { infer: true });
-  app.enableCors({ origin: origins.length > 0 ? origins : false });
+  app.enableCors({
+    origin: origins.length > 0 ? origins : false,
+    // Response headers browser clients are allowed to read.
+    exposedHeaders: ['X-Request-Id', 'Idempotent-Replayed', 'Retry-After'],
+  });
 
   // Routes live under /v1 by default; probes opt out with VERSION_NEUTRAL.
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });

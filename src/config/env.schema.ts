@@ -56,6 +56,16 @@ export const envSchema = z.object({
   INSTALLMENT_INTERVAL_DAYS: z.coerce.number().int().min(1).max(60).default(14),
   /** Down payment collected at checkout, in basis points of the total (2500 = 25 %). */
   DOWN_PAYMENT_BPS: z.coerce.number().int().min(0).max(9999).default(2500),
+
+  // Idempotency-Key: how long a key is remembered, and how long a request may
+  // hold it before a retry may take it over.
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  IDEMPOTENCY_LEASE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(600)
+    .default(30),
 });
 
 export type Env = z.infer<typeof envSchema>;

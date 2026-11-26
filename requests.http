@@ -3,6 +3,8 @@
 ### Each request names its response, so later ones reuse tokens and ids (send them in order).
 
 @baseUrl = http://localhost:3000
+# One key per purchase attempt; retries reuse it. Others use {{$guid}} (a new key each time).
+@purchaseKey = 9b2f6c1e-4a7d-4e3b-8c55-2f1d0a6e7b34
 
 ### ── Health ────────────────────────────────────────────────────────────────
 
@@ -107,6 +109,7 @@ Content-Type: application/json
 # @name purchase
 POST {{baseUrl}}/v1/purchases
 Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{purchaseKey}}
 Content-Type: application/json
 
 {
@@ -116,7 +119,44 @@ Content-Type: application/json
   "externalReference": "NOVA-0001"
 }
 
-### Credit after the purchase: available 35000, used 15000
+### The app lost the response and retries with the SAME key → the same 201 body,
+### header Idempotent-Replayed: true, and no second purchase
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{purchaseKey}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 20000,
+  "installmentsCount": 3,
+  "externalReference": "NOVA-0001"
+}
+
+### Same key, different amount → 422 IDEMPOTENCY_KEY_REUSED
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{purchaseKey}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 25000,
+  "installmentsCount": 3
+}
+
+### No key at all → 400 IDEMPOTENCY_KEY_MISSING
+POST {{baseUrl}}/v1/purchases
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "merchantId": "{{registerMerchant.response.body.merchantId}}",
+  "totalCents": 20000,
+  "installmentsCount": 3
+}
+
+### Credit after the purchase (charged once): available 35000, used 15000
 GET {{baseUrl}}/v1/me/credit-line
 Authorization: Bearer {{customerLogin.response.body.accessToken}}
 
@@ -131,6 +171,7 @@ Authorization: Bearer {{customerLogin.response.body.accessToken}}
 ### Too much for her remaining credit → 422 INSUFFICIENT_CREDIT
 POST {{baseUrl}}/v1/purchases
 Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{$guid}}
 Content-Type: application/json
 
 {
@@ -142,6 +183,7 @@ Content-Type: application/json
 ### A 4-installment plan is not offered → 422 INVALID_PLAN
 POST {{baseUrl}}/v1/purchases
 Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{$guid}}
 Content-Type: application/json
 
 {

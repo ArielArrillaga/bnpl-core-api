@@ -24,6 +24,8 @@ describe('envSchema', () => {
       ALLOWED_INSTALLMENT_COUNTS: [3, 6],
       INSTALLMENT_INTERVAL_DAYS: 14,
       DOWN_PAYMENT_BPS: 2500,
+      IDEMPOTENCY_TTL_HOURS: 24,
+      IDEMPOTENCY_LEASE_SECONDS: 30,
     });
   });
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
@@ -27,7 +28,10 @@ describe('Purchases (e2e)', () => {
       http().post(url).auth(session.accessToken, { type: 'bearer' }),
   });
   const buy = (customer: Session, body: Record<string, unknown>) =>
-    as(customer).post('/v1/purchases').send(body);
+    as(customer)
+      .post('/v1/purchases')
+      .set('Idempotency-Key', randomUUID())
+      .send(body);
   const creditOf = async (customer: Session) =>
     (await as(customer).get('/v1/me/credit-line').expect(200)).body as {
       limitCents: number;
