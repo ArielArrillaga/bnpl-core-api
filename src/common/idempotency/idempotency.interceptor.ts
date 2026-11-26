@@ -79,8 +79,14 @@ export class IdempotencyInterceptor implements NestInterceptor {
     return next.handle().pipe(
       mergeMap(async (body: unknown) => {
         // Handlers without a transaction of their own are completed here.
-        if (!claim.completed)
-          await claim.complete(this.dataSource.manager, body);
+        // A handler may set another status (e.g. 202), so read it now.
+        if (!claim.completed) {
+          await claim.complete(
+            this.dataSource.manager,
+            body,
+            response.statusCode,
+          );
+        }
         return body;
       }),
       catchError((error: unknown) =>

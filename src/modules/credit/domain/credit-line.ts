@@ -66,3 +66,28 @@ export function reserve(
     availableCents: current.availableCents - amountCents,
   };
 }
+
+/**
+ * Gives credit back as principal is repaid (revolving credit, like a card).
+ * Never above the limit: what is released was reserved by a purchase first.
+ */
+export function release(
+  current: CreditBalance,
+  amountCents: number,
+): CreditBalance {
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+    throw new AppError(
+      ErrorCode.VALIDATION_ERROR,
+      'A credit release must be a positive whole number of cents.',
+    );
+  }
+  if (amountCents > usedCents(current)) {
+    throw new Error(
+      `Cannot release ${amountCents} cents: only ${usedCents(current)} are in use`,
+    );
+  }
+  return {
+    limitCents: current.limitCents,
+    availableCents: current.availableCents + amountCents,
+  };
+}

@@ -9,11 +9,11 @@ and PostgreSQL.
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 4 — double-entry ledger.** Customers finance purchases at
-> approved merchants against their credit line, every purchase is protected by
-> an `Idempotency-Key`, and every purchase is booked in an append-only
-> double-entry ledger whose debits always equal its credits. Payments with
-> retries come next (see [Roadmap](#roadmap)).
+> **Status: Stage 5 — payments.** Customers finance purchases at approved
+> merchants and pay them off through a simulated processor that declines,
+> fails and times out: payments are retried with backoff and never charged
+> twice. Merchants are settled, and everything is booked in an append-only
+> double-entry ledger. Delinquency comes next (see [Roadmap](#roadmap)).
 
 ## Why this project
 
@@ -44,6 +44,14 @@ retries with failure states, and reconciliation.
 - Blocked or closed customers cannot buy (`409 CUSTOMER_BLOCKED`).
 - Due dates are calendar dates in **America/Caracas**: a purchase at 22:30
   local time (02:30 UTC next day) is dated the day the customer bought.
+- **Payments** are applied by a waterfall: late fees, then the oldest overdue
+  installments, then the nearest upcoming ones. Each installment paid gives
+  its **principal back to the credit line** (revolving credit). Paying the
+  down payment activates the purchase; paying everything marks it
+  `PAID_OFF`. A payment larger than what is owed (counting payments still in
+  flight) is rejected before anything is charged.
+- When a purchase becomes `ACTIVE`, the merchant is owed a **settlement** of
+  `total − commission`, paid whether or not the customer pays the rest.
 - Every purchase is **booked in the ledger**: the customer owes the total
   (down payment included, since it is installment 0), the merchant is owed the
   total minus commission, and the commission is revenue
@@ -55,6 +63,7 @@ retries with failure states, and reconciliation.
 
 | Concern | How |
 | --- | --- |
+| Payments and retries | The processor is called **outside any database transaction**: claim the attempt (short transaction, lease), call the processor, record the outcome only if the attempt still owns the payment (`attempts` as fencing token). Our payment id is the **idempotency key sent to the processor**, so retrying after an ambiguous timeout never charges twice. Transient failures retry with **exponential backoff and jitter** (1 s, 2 s, 4 s… capped at 60 s, 5 attempts); a worker claims due payments with **`FOR UPDATE SKIP LOCKED`**, so replicas never take the same one. Crashed attempts are recovered when their lease expires. **Tests: ambiguous timeout → retried, charged exactly once; 3 concurrent workers → each payment attempted once** ([ADR 0012](docs/adr/0012-payments-retries-and-processor.md)). |
 | Double-entry ledger | Each purchase is one `ledger_transaction` whose debits equal its credits (`DEBIT CUSTOMER_RECEIVABLE 100.00 / CREDIT MERCHANT_PAYABLE 96.50 / CREDIT COMMISSION_REVENUE 3.50`), written in the purchase transaction. Checked three times: in the domain before writing, by a **deferred constraint trigger at COMMIT** (even hand-written SQL cannot leave an unbalanced transaction), and by property tests. **Append-only**: triggers reject UPDATE, DELETE and TRUNCATE, and corrections are reversal postings. No stored balances, so posting never locks a shared row. **Test: after a burst of concurrent purchases the ledger sums to exactly 0, and each receivable equals the customer's unpaid installments** ([ADR 0011](docs/adr/0011-double-entry-ledger.md)). |
 | Retries (idempotency) | `POST /v1/purchases` requires an `Idempotency-Key`. The first request claims the key with `INSERT ... ON CONFLICT DO NOTHING`; a retry with the same request replays the stored response (`Idempotent-Replayed: true`), the same key with another body gets `422`, and a retry while the first is still running gets `409` with `Retry-After`. **The stored response commits in the same transaction as the purchase**, so a crash can never leave one without the other. Business rejections are replayed; validation errors and 5xx release the key. **Test: 10 concurrent requests with one key → exactly 1 purchase** ([ADR 0010](docs/adr/0010-idempotency-keys.md)). |
 | Money | An immutable `Money` value object over integer cents. Rates are basis points multiplied in `BigInt` and rounded half-even, and `allocate(n)` never loses a cent. Property-based tests (fast-check) check this over thousands of random amounts ([ADR 0008](docs/adr/0008-money-as-integer-cents.md)). |
@@ -100,12 +109,18 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `GET /v1/me/purchases?limit=&cursor=` | customer | Own purchases, newest first, cursor-paginated |
 | `GET /v1/me/installments?status=` | customer | Own installment calendar |
 | `GET /v1/merchants/me/purchases` | merchant | Own sales with commission and net amount |
+| `POST /v1/payments` | customer | Pay installments (waterfall). Requires `Idempotency-Key`. 201 succeeded, 202 retrying |
+| `GET /v1/payments/:id` | owner customer, admin | One payment with its allocations |
+| `GET /v1/me/payments` | customer | Own payments, newest first |
+| `GET /v1/merchants/me/settlements` | merchant | What the merchant is owed and has been paid |
 | `GET /v1/admin/customers?email=` | admin | Find a customer |
 | `PUT /v1/admin/customers/:id/credit-line` | admin | Assign or change the limit |
 | `GET /v1/admin/merchants?status=` | admin | List merchants (e.g. approval queue) |
 | `POST /v1/admin/merchants/:id/approve` | admin | Approve with a commission |
 | `GET /v1/admin/ledger/balances?prefix=` | admin | Balance per account + whole-ledger totals |
-| `GET /v1/admin/ledger/transactions?referenceId=` | admin | Postings of one purchase (and their reversals) |
+| `GET /v1/admin/ledger/transactions?referenceId=` | admin | Postings of one purchase, payment or settlement |
+| `GET /v1/admin/settlements?status=` | admin | Settlements, e.g. the PENDING payout queue |
+| `POST /v1/admin/settlements/:id/pay` | admin | Pay a merchant (simulated transfer) and book it |
 | `GET /health/live`, `GET /health/ready` | public | Probes |
 
 ### Errors
@@ -138,7 +153,7 @@ one HTTP status, enforced at compile time
 | `FORBIDDEN` | 403 |
 | `NOT_FOUND` | 404 |
 | `EMAIL_ALREADY_REGISTERED`, `DOCUMENT_ALREADY_REGISTERED`, `TAX_ID_ALREADY_REGISTERED`, `INVALID_STATE_TRANSITION`, `CUSTOMER_BLOCKED`, `REQUEST_IN_PROGRESS` | 409 |
-| `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE`, `IDEMPOTENCY_KEY_REUSED` | 422 |
+| `CREDIT_LIMIT_BELOW_USED`, `INSUFFICIENT_CREDIT`, `INVALID_PLAN`, `MERCHANT_NOT_ACTIVE`, `IDEMPOTENCY_KEY_REUSED`, `PAYMENT_DECLINED`, `PAYMENT_EXCEEDS_BALANCE` | 422 |
 | `RATE_LIMITED` | 429 |
 | `INTERNAL_ERROR` | 500 |
 
@@ -166,6 +181,9 @@ src/
     auth/               login, refresh rotation, registration, /me
     purchases/          purchase plan (pure domain), purchases, installments
     ledger/             chart of accounts, postings (pure domain), balances
+    payments/           state machine, backoff, waterfall (pure domain), retry worker
+    payment-processor-sim/  the "external" processor: latency, failures, its own records
+    settlements/        what merchants are owed and paid
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
   seeds/                idempotent demo data
@@ -197,7 +215,49 @@ erDiagram
   ledger_transactions { uuid id PK; varchar kind; uuid reference_id; varchar description }
   ledger_entries { uuid id PK; uuid transaction_id FK; uuid account_id FK; varchar direction; bigint amount_cents }
   ledger_accounts { uuid id PK; varchar code UK; varchar type }
+  customers ||--o{ payments : pays
+  payments ||--o{ payment_allocations : "applied to"
+  installments ||--o{ payment_allocations : receives
+  purchases ||--o| merchant_settlements : "owes merchant"
+  payments { uuid id PK; bigint amount_cents; varchar status; int attempts; timestamptz next_attempt_at; varchar processor_reference UK; varchar idempotency_key }
+  payment_allocations { uuid id PK; uuid payment_id FK; varchar target_type; uuid target_id; bigint amount_cents }
+  merchant_settlements { uuid id PK; uuid purchase_id UK; bigint gross_cents; bigint commission_cents; bigint net_cents; varchar status }
+  processor_transactions { uuid id PK; varchar reference UK; bigint amount_cents; varchar status }
   idempotency_keys { uuid id PK; uuid user_id; varchar scope; varchar key; char request_hash; varchar status; jsonb response_body; uuid lease_id }
+```
+
+### Payment lifecycle
+
+```mermaid
+stateDiagram-v2
+  [*] --> CREATED
+  CREATED --> PROCESSING: attempt claimed (lease)
+  PROCESSING --> SUCCEEDED: approved → applied, booked
+  PROCESSING --> FAILED: declined / retries exhausted
+  PROCESSING --> REQUIRES_RETRY: 503 or ambiguous timeout
+  REQUIRES_RETRY --> PROCESSING: backoff elapsed (worker)
+  PROCESSING --> PROCESSING: lease expired (crash recovery)
+  SUCCEEDED --> REVERSED: explicit reversal
+```
+
+```mermaid
+sequenceDiagram
+  participant C as Customer app
+  participant A as API
+  participant DB as PostgreSQL
+  participant P as Processor
+  participant W as Retry worker
+  C->>A: POST /v1/payments (Idempotency-Key)
+  A->>DB: lock credit line, check balance, INSERT payment CREATED
+  A->>DB: claim attempt 1 → PROCESSING (lease)
+  A->>P: charge(reference = payment.id)
+  P--xA: timeout (but it charged)
+  A->>DB: REQUIRES_RETRY, next_attempt_at = now + backoff
+  A-->>C: 202 Accepted, Location: /v1/payments/:id
+  W->>DB: SELECT ... FOR UPDATE SKIP LOCKED → claim attempt 2
+  W->>P: charge(reference = payment.id)
+  P-->>W: already charged → same result (no second charge)
+  W->>DB: one transaction: waterfall, credit released, ledger, SUCCEEDED
 ```
 
 ## Tech stack
@@ -261,6 +321,12 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `DOWN_PAYMENT_BPS` | `2500` | Down payment as basis points of the total (25 %) |
 | `IDEMPOTENCY_TTL_HOURS` | `24` | How long an `Idempotency-Key` is remembered |
 | `IDEMPOTENCY_LEASE_SECONDS` | `30` | After this, a key whose request crashed may be taken over by a retry |
+| `PAYMENT_MAX_ATTEMPTS` | `5` | Attempts against the processor before a payment fails |
+| `PAYMENT_RETRY_BASE_MS` / `PAYMENT_RETRY_MAX_DELAY_MS` | `1000` / `60000` | Exponential backoff base and cap (with jitter) |
+| `PAYMENT_ATTEMPT_TIMEOUT_MS` | `30000` | Lease of an attempt; after it, a crashed attempt is retried |
+| `PAYMENT_WORKER_ENABLED` / `PAYMENT_WORKER_INTERVAL_MS` / `PAYMENT_WORKER_BATCH_SIZE` | `true` / `2000` / `20` | The retry worker |
+| `PROCESSOR_LATENCY_MS` | `150` | Simulated processor latency |
+| `PROCESSOR_DECLINE_RATE` / `PROCESSOR_FAILURE_RATE` / `PROCESSOR_AMBIGUOUS_TIMEOUT_RATE` | `0.05` / `0.1` / `0.05` | Odds of a decline, a 503, and a timeout after charging |
 
 ## Testing
 
@@ -291,7 +357,16 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   booked for rejected or replayed purchases, **the whole ledger sums to 0
   after concurrent purchases**, the deferred trigger rejecting a hand-written
   unbalanced transaction at COMMIT, UPDATE/DELETE/TRUNCATE rejected, and
-  reversals (once only, never of a reversal).
+  reversals (once only, never of a reversal). Payments (fixed clock and a
+  scripted processor): down payment activating the purchase and creating the
+  settlement, the waterfall across purchases, credit released by principal,
+  pay-off, overpayment counting payments in flight, declines, transient
+  failures retried after the backoff, **ambiguous timeouts charged exactly
+  once**, exhausted retries, recovery of a crashed attempt, **three concurrent
+  workers attempting each payment once**, ten concurrent requests with one key,
+  settlement payout (once) and the ledger balanced throughout. Unit tests
+  cover all 36 state-machine transitions, backoff bounds and the waterfall
+  (property-based).
 
 ## Roadmap
 
@@ -300,7 +375,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 - [x] Stage 2 — Money value object, purchases, installment plans, pessimistic locking
 - [x] Stage 3 — Idempotency keys
 - [x] Stage 4 — Double-entry ledger
-- [ ] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
+- [x] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
 - [ ] Stage 6 — Delinquency: overdue installments, account blocking, late fee
 - [ ] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation
 - [ ] Stage 8 — Production: Docker image, metrics, deploy to Cloud Run

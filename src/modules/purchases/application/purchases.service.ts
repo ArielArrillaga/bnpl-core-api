@@ -18,6 +18,7 @@ import type { Env } from '../../../config/env.schema.js';
 import { CreditLinesService } from '../../credit/application/credit-lines.service.js';
 import { CustomersService } from '../../customers/application/customers.service.js';
 import { LedgerService } from '../../ledger/application/ledger.service.js';
+import { SettlementsService } from '../../settlements/application/settlements.service.js';
 import { purchasePosting } from '../../ledger/domain/posting.js';
 import { assertCanPurchase } from '../../customers/domain/customer-status.js';
 import { MerchantsService } from '../../merchants/application/merchants.service.js';
@@ -74,6 +75,7 @@ export class PurchasesService {
     private readonly merchants: MerchantsService,
     private readonly creditLines: CreditLinesService,
     private readonly ledger: LedgerService,
+    private readonly settlements: SettlementsService,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
   ) {
@@ -189,6 +191,11 @@ export class PurchasesService {
           commission: plan.commission,
         }),
       );
+
+      // No down payment to wait for: the merchant is owed right away.
+      if (purchase.status === PurchaseStatus.ACTIVE) {
+        await this.settlements.createForPurchase(manager, purchase);
+      }
 
       await options.beforeCommit?.(manager, purchase);
       return purchase;

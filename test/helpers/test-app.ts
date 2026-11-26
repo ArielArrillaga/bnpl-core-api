@@ -8,10 +8,13 @@ import { inject } from 'vitest';
 import { configureApp } from '../../src/app.setup.js';
 import { Clock } from '../../src/common/clock/clock.js';
 import { buildDataSourceOptions } from '../../src/common/database/data-source-options.js';
+import { OutcomePolicy } from '../../src/modules/payment-processor-sim/outcome-policy.js';
 
 export interface TestAppOptions {
   /** Replaces the system clock, e.g. a FixedClock to control "today". */
   clock?: Clock;
+  /** Decides the simulated processor's outcomes, e.g. a ScriptedOutcomePolicy. */
+  processorOutcomes?: OutcomePolicy;
 }
 
 /** A fresh, empty database in the shared container, isolated from other test files. */
@@ -61,6 +64,9 @@ export async function createTestApp(
     // Suites log in many times per minute: keep the limits out of the way.
     THROTTLE_LIMIT: '10000',
     THROTTLE_AUTH_LIMIT: '10000',
+    // Tests drive retries explicitly with PaymentRetryWorker.runOnce().
+    PAYMENT_WORKER_ENABLED: 'false',
+    PROCESSOR_LATENCY_MS: '0',
   });
 
   // ConfigModule.forRoot() validates the environment when app.module is first
@@ -69,6 +75,11 @@ export async function createTestApp(
   let builder = Test.createTestingModule({ imports: [AppModule] });
   if (options.clock) {
     builder = builder.overrideProvider(Clock).useValue(options.clock);
+  }
+  if (options.processorOutcomes) {
+    builder = builder
+      .overrideProvider(OutcomePolicy)
+      .useValue(options.processorOutcomes);
   }
   const moduleRef = await builder.compile();
 

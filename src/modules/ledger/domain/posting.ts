@@ -141,3 +141,57 @@ export function reversalPosting(original: PostedTransaction): Posting {
     ),
   };
 }
+
+/**
+ * A customer payment collected by the processor. It reduces what the customer
+ * owes, whichever installments (or fees) the waterfall applies it to.
+ *
+ *   DEBIT  CASH_CLEARING           amount
+ *   CREDIT CUSTOMER_RECEIVABLE:c   amount
+ */
+export function paymentPosting(facts: {
+  paymentId: string;
+  customerId: string;
+  amount: Money;
+}): Posting {
+  return {
+    kind: TransactionKind.PAYMENT,
+    referenceId: facts.paymentId,
+    description: `Payment ${facts.paymentId}`,
+    lines: [
+      line(Accounts.CASH_CLEARING, Direction.DEBIT, facts.amount),
+      line(
+        Accounts.customerReceivable(facts.customerId),
+        Direction.CREDIT,
+        facts.amount,
+      ),
+    ],
+  };
+}
+
+/**
+ * Paying a merchant what it is owed for a sale (guaranteed, whether or not
+ * the customer has paid yet).
+ *
+ *   DEBIT  MERCHANT_PAYABLE:m   net
+ *   CREDIT CASH_CLEARING        net
+ */
+export function settlementPosting(facts: {
+  settlementId: string;
+  merchantId: string;
+  net: Money;
+}): Posting {
+  return {
+    kind: TransactionKind.SETTLEMENT,
+    referenceId: facts.settlementId,
+    description: `Settlement ${facts.settlementId}`,
+    lines: [
+      line(
+        Accounts.merchantPayable(facts.merchantId),
+        Direction.DEBIT,
+        facts.net,
+      ),
+      line(Accounts.CASH_CLEARING, Direction.CREDIT, facts.net),
+    ],
+  };
+}

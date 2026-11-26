@@ -1,5 +1,5 @@
 import { AppError } from '../../../common/errors/app-error.js';
-import { reassignLimit, reserve, usedCents } from './credit-line.js';
+import { reassignLimit, release, reserve, usedCents } from './credit-line.js';
 
 describe('credit line', () => {
   describe('reserve', () => {
@@ -100,3 +100,24 @@ function catchError(fn: () => unknown): AppError {
   }
   throw new Error('expected an AppError');
 }
+
+describe('release', () => {
+  it('gives repaid principal back to available credit', () => {
+    expect(release({ limitCents: 1000, availableCents: 200 }, 300)).toEqual({
+      limitCents: 1000,
+      availableCents: 500,
+    });
+  });
+
+  it('never releases more than is in use', () => {
+    expect(() =>
+      release({ limitCents: 1000, availableCents: 900 }, 101),
+    ).toThrow(/only 100 are in use/);
+  });
+
+  it('rejects non-positive amounts', () => {
+    expect(() => release({ limitCents: 1000, availableCents: 0 }, 0)).toThrow(
+      AppError,
+    );
+  });
+});

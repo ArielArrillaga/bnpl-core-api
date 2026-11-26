@@ -213,6 +213,52 @@ Authorization: Bearer {{merchantLogin.response.body.accessToken}}
 GET {{baseUrl}}/v1/merchants/me/purchases
 Authorization: Bearer {{merchantLogin.response.body.accessToken}}
 
+### ── María pays ──────────────────────────────────────────────────────────────
+### The simulated processor fails on purpose now and then (see PROCESSOR_*_RATE):
+### 201 = paid, 202 = being retried in the background (poll the Location), 422 = declined.
+
+# @name payment
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{$guid}}
+Content-Type: application/json
+
+{
+  "amountCents": 7500
+}
+
+### Down payment (5000) + 2500 of installment 1: purchase ACTIVE, 2500 of credit back
+GET {{baseUrl}}/v1/payments/{{payment.response.body.id}}
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+###
+GET {{baseUrl}}/v1/me/installments
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### Paying more than is owed → 422 PAYMENT_EXCEEDS_BALANCE
+POST {{baseUrl}}/v1/payments
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+Idempotency-Key: {{$guid}}
+Content-Type: application/json
+
+{
+  "amountCents": 99999999
+}
+
+### ── The merchant is owed 19300 (20000 − 3.50 %) ─────────────────────────────
+
+# @name settlements
+GET {{baseUrl}}/v1/admin/settlements?status=PENDING
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Pay it out (simulated transfer), booked in the ledger
+POST {{baseUrl}}/v1/admin/settlements/{{settlements.response.body.$[0].id}}/pay
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+###
+GET {{baseUrl}}/v1/merchants/me/settlements
+Authorization: Bearer {{merchantLogin.response.body.accessToken}}
+
 ### ── The ledger: the purchase booked as double entry ─────────────────────────
 ### DEBIT receivable 20000 / CREDIT merchant payable 19300 / CREDIT commission 700
 GET {{baseUrl}}/v1/admin/ledger/transactions?referenceId={{purchase.response.body.id}}

@@ -11,8 +11,10 @@ import {
   assertBalanced,
   type Posting,
   type PostingLine,
+  paymentPosting,
   purchasePosting,
   reversalPosting,
+  settlementPosting,
   TransactionKind,
 } from './posting.js';
 
@@ -211,5 +213,34 @@ describe('reversalPosting', () => {
         lines: [],
       }),
     ).toThrow(AppError);
+  });
+});
+
+describe('paymentPosting and settlementPosting', () => {
+  it('moves a payment from the receivable into cash', () => {
+    const result = paymentPosting({
+      paymentId: P,
+      customerId: C,
+      amount: usd(2500),
+    });
+    expect(result.kind).toBe('PAYMENT');
+    expect(summary(result.lines)).toEqual([
+      ['DEBIT', 'CASH_CLEARING', 2500],
+      ['CREDIT', `CUSTOMER_RECEIVABLE:${C}`, 2500],
+    ]);
+    expect(() => assertBalanced(result)).not.toThrow();
+  });
+
+  it('pays the merchant out of cash', () => {
+    const result = settlementPosting({
+      settlementId: P,
+      merchantId: M,
+      net: usd(9650),
+    });
+    expect(result.kind).toBe('SETTLEMENT');
+    expect(summary(result.lines)).toEqual([
+      ['DEBIT', `MERCHANT_PAYABLE:${M}`, 9650],
+      ['CREDIT', 'CASH_CLEARING', 9650],
+    ]);
   });
 });

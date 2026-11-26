@@ -66,6 +66,42 @@ export const envSchema = z.object({
     .min(1)
     .max(600)
     .default(30),
+
+  // Payments: attempts against the processor and the retry worker.
+  PAYMENT_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
+  PAYMENT_RETRY_BASE_MS: z.coerce.number().int().positive().default(1000),
+  PAYMENT_RETRY_MAX_DELAY_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(60_000),
+  /** An attempt with no outcome after this is presumed dead and retried. */
+  PAYMENT_ATTEMPT_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(30_000),
+  PAYMENT_WORKER_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+  PAYMENT_WORKER_INTERVAL_MS: z.coerce.number().int().positive().default(2000),
+  PAYMENT_WORKER_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(500)
+    .default(20),
+
+  // Simulated processor: latency and the odds of each failure mode.
+  PROCESSOR_LATENCY_MS: z.coerce.number().int().min(0).default(150),
+  PROCESSOR_DECLINE_RATE: z.coerce.number().min(0).max(1).default(0.05),
+  PROCESSOR_FAILURE_RATE: z.coerce.number().min(0).max(1).default(0.1),
+  PROCESSOR_AMBIGUOUS_TIMEOUT_RATE: z.coerce
+    .number()
+    .min(0)
+    .max(1)
+    .default(0.05),
 });
 
 export type Env = z.infer<typeof envSchema>;

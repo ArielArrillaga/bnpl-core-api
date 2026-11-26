@@ -47,15 +47,24 @@ export class IdempotencyClaim {
     readonly id: string,
     readonly leaseId: string,
     readonly successStatus: number,
+    /** The Idempotency-Key, normalized (lower case). */
+    readonly key: string,
   ) {}
 
   get completed(): boolean {
     return this.done;
   }
 
-  /** Stores `body` as the response for this key, as part of `manager`'s transaction. */
-  async complete(manager: EntityManager, body: unknown): Promise<void> {
-    await this.store.complete(manager, this, body);
+  /**
+   * Stores `body` as the response for this key, as part of `manager`'s
+   * transaction. `status` defaults to the route's success status.
+   */
+  async complete(
+    manager: EntityManager,
+    body: unknown,
+    status: number = this.successStatus,
+  ): Promise<void> {
+    await this.store.complete(manager, this, body, status);
     this.done = true;
   }
 }
@@ -155,6 +164,7 @@ export class IdempotencyService {
     manager: EntityManager,
     claim: IdempotencyClaim,
     body: unknown,
+    status: number = claim.successStatus,
   ): Promise<void> {
     const result = await manager.getRepository(IdempotencyKeyEntity).update(
       {
@@ -164,7 +174,7 @@ export class IdempotencyService {
       },
       {
         status: IdempotencyStatus.COMPLETED,
-        responseStatus: claim.successStatus,
+        responseStatus: status,
         // Plain JSON, exactly what the client receives (class instances, Dates).
         responseBody: JSON.parse(JSON.stringify(body ?? null)) as object | null,
         lockedUntil: null,
@@ -297,7 +307,13 @@ export class IdempotencyService {
   ): ClaimOutcome {
     return {
       kind: 'acquired',
-      claim: new IdempotencyClaim(this, id, leaseId, request.successStatus),
+      claim: new IdempotencyClaim(
+        this,
+        id,
+        leaseId,
+        request.successStatus,
+        request.key,
+      ),
     };
   }
 

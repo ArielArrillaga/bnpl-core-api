@@ -12,7 +12,9 @@ import { CustomersModule } from './modules/customers/customers.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { LedgerModule } from './modules/ledger/ledger.module.js';
 import { MerchantsModule } from './modules/merchants/merchants.module.js';
+import { PaymentsModule } from './modules/payments/payments.module.js';
 import { PurchasesModule } from './modules/purchases/purchases.module.js';
+import { SettlementsModule } from './modules/settlements/settlements.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
@@ -36,6 +38,8 @@ import { UsersModule } from './modules/users/users.module.js';
     CreditModule,
     LedgerModule,
     PurchasesModule,
+    SettlementsModule,
+    PaymentsModule,
   ],
 })
 export class AppModule {}

@@ -3,7 +3,7 @@ import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
 import { DataSource, type EntityManager, Repository } from 'typeorm';
 import { AppError } from '../../../common/errors/app-error.js';
 import { ErrorCode } from '../../../common/errors/error-code.js';
-import { reassignLimit, reserve } from '../domain/credit-line.js';
+import { reassignLimit, release, reserve } from '../domain/credit-line.js';
 import { CreditLineEntity } from '../infrastructure/credit-line.entity.js';
 
 /**
@@ -63,6 +63,17 @@ export class CreditLinesService {
     amountCents: number,
   ): Promise<CreditLineEntity> {
     const next = reserve(line, amountCents);
+    line.availableCents = next.availableCents;
+    return manager.getRepository(CreditLineEntity).save(line);
+  }
+
+  /** Gives repaid principal back, on a line the caller already locked. */
+  releaseOnLocked(
+    manager: EntityManager,
+    line: CreditLineEntity,
+    amountCents: number,
+  ): Promise<CreditLineEntity> {
+    const next = release(line, amountCents);
     line.availableCents = next.availableCents;
     return manager.getRepository(CreditLineEntity).save(line);
   }
