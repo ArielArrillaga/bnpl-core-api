@@ -1,0 +1,127 @@
+### bnpl-core-api — demo walkthrough (VS Code "REST Client" extension)
+### Prerequisites: docker compose up -d --wait && pnpm migration:run && pnpm seed && pnpm start:dev
+### Each request names its response, so later ones reuse tokens and ids (send them in order).
+
+@baseUrl = http://localhost:3000
+
+### ── Health ────────────────────────────────────────────────────────────────
+
+GET {{baseUrl}}/health/ready
+
+### ── Admin signs in (seeded account) ────────────────────────────────────────
+
+# @name adminLogin
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "admin@bnpl.local",
+  "password": "admin-demo-password"
+}
+
+### ── A new customer signs up ────────────────────────────────────────────────
+
+# @name registerCustomer
+POST {{baseUrl}}/v1/auth/register/customer
+Content-Type: application/json
+
+{
+  "email": "maria@example.com",
+  "password": "maria-strong-password",
+  "fullName": "María González",
+  "documentNumber": "V-20111222"
+}
+
+###
+
+# @name customerLogin
+POST {{baseUrl}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "maria@example.com",
+  "password": "maria-strong-password"
+}
+
+### Profile: status ACTIVE, credit line still at 0
+GET {{baseUrl}}/v1/me
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### ── Admin assigns a USD 500.00 credit limit ───────────────────────────────
+
+PUT {{baseUrl}}/v1/admin/customers/{{registerCustomer.response.body.customerId}}/credit-line
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "limitCents": 50000
+}
+
+### The customer now sees the new limit
+GET {{baseUrl}}/v1/me/credit-line
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### A customer cannot use admin endpoints → 403 FORBIDDEN
+GET {{baseUrl}}/v1/admin/merchants
+Authorization: Bearer {{customerLogin.response.body.accessToken}}
+
+### ── A merchant signs up and waits for approval ────────────────────────────
+
+# @name registerMerchant
+POST {{baseUrl}}/v1/auth/register/merchant
+Content-Type: application/json
+
+{
+  "email": "ventas@tiendanova.example",
+  "password": "tienda-nova-password",
+  "legalName": "Tienda Nova C.A.",
+  "taxId": "J-41234567-8"
+}
+
+### The approval queue
+GET {{baseUrl}}/v1/admin/merchants?status=PENDING_APPROVAL
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+
+### Admin approves it with a 3.50 % commission (350 bps)
+POST {{baseUrl}}/v1/admin/merchants/{{registerMerchant.response.body.merchantId}}/approve
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "commissionBps": 350
+}
+
+### Approving twice → 409 INVALID_STATE_TRANSITION
+POST {{baseUrl}}/v1/admin/merchants/{{registerMerchant.response.body.merchantId}}/approve
+Authorization: Bearer {{adminLogin.response.body.accessToken}}
+Content-Type: application/json
+
+{
+  "commissionBps": 200
+}
+
+### ── Refresh token rotation ────────────────────────────────────────────────
+
+# @name refreshed
+POST {{baseUrl}}/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{customerLogin.response.body.refreshToken}}"
+}
+
+### Replaying the spent token → 401, and the whole token family is revoked
+POST {{baseUrl}}/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{customerLogin.response.body.refreshToken}}"
+}
+
+### ...so even the newest refresh token no longer works → 401
+POST {{baseUrl}}/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refreshToken": "{{refreshed.response.body.refreshToken}}"
+}

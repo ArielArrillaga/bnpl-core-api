@@ -1,9 +1,16 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ClockModule } from './common/clock/clock.module.js';
 import { DatabaseModule } from './common/database/database.module.js';
 import { LoggingModule } from './common/logging/logging.module.js';
+import { RateLimitModule } from './common/rate-limit/rate-limit.module.js';
 import { envSchema } from './config/env.schema.js';
+import { AuthModule } from './modules/auth/auth.module.js';
+import { CreditModule } from './modules/credit/credit.module.js';
+import { CustomersModule } from './modules/customers/customers.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { MerchantsModule } from './modules/merchants/merchants.module.js';
+import { UsersModule } from './modules/users/users.module.js';
 
 @Module({
   imports: [
@@ -14,7 +21,15 @@ import { HealthModule } from './modules/health/health.module.js';
     }),
     LoggingModule,
     DatabaseModule,
+    ClockModule,
+    // Global guards run in module order: rate limit, then authentication, then roles.
+    RateLimitModule,
+    AuthModule,
     HealthModule,
+    UsersModule,
+    CustomersModule,
+    MerchantsModule,
+    CreditModule,
   ],
 })
 export class AppModule {}

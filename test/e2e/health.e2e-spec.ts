@@ -1,24 +1,23 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import type { StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import request from 'supertest';
 import {
   createTestApp,
+  createTestDatabase,
   runMigrations,
-  startPostgres,
 } from '../helpers/test-app.js';
 
 describe('Health & HTTP surface (e2e)', () => {
-  let postgres: StartedPostgreSqlContainer;
+  let databaseUrl: string;
   let app: NestExpressApplication;
 
+  // Deliberately NOT migrated up front: readiness must report pending migrations.
   beforeAll(async () => {
-    postgres = await startPostgres();
-    app = await createTestApp(postgres.getConnectionUri());
+    databaseUrl = await createTestDatabase();
+    app = await createTestApp(databaseUrl);
   });
 
   afterAll(async () => {
     await app?.close();
-    await postgres?.stop();
   });
 
   it('GET /health/live answers 200 without touching dependencies', async () => {
@@ -44,7 +43,7 @@ describe('Health & HTTP surface (e2e)', () => {
   });
 
   it('GET /health/ready answers 200 once migrations are applied', async () => {
-    await runMigrations(postgres.getConnectionUri());
+    await runMigrations(databaseUrl);
 
     const res = await request(app.getHttpServer())
       .get('/health/ready')
@@ -58,7 +57,7 @@ describe('Health & HTTP surface (e2e)', () => {
     const { DataSource } = await import('typeorm');
     const ds = new DataSource({
       type: 'postgres',
-      url: postgres.getConnectionUri(),
+      url: databaseUrl,
     });
     await ds.initialize();
     const [{ TimeZone }] = await ds.query('SHOW timezone');

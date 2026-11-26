@@ -1,8 +1,4 @@
-import {
-  HttpStatus,
-  ValidationPipe,
-  type ValidationError,
-} from '@nestjs/common';
+import { ValidationPipe, type ValidationError } from '@nestjs/common';
 import { AppError } from '../errors/app-error.js';
 import { ErrorCode } from '../errors/error-code.js';
 
@@ -37,11 +33,8 @@ export function createValidationPipe(): ValidationPipe {
     forbidNonWhitelisted: true,
     transform: true,
     exceptionFactory: (errors) =>
-      new AppError(
-        ErrorCode.VALIDATION_ERROR,
-        HttpStatus.BAD_REQUEST,
-        'Request validation failed.',
-        { errors: toFieldErrors(errors) },
-      ),
+      new AppError(ErrorCode.VALIDATION_ERROR, 'Request validation failed.', {
+        errors: toFieldErrors(errors),
+      }),
   });
 }

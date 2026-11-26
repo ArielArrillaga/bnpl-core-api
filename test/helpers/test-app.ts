@@ -1,27 +1,60 @@
+import { randomBytes } from 'node:crypto';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import {
-  PostgreSqlContainer,
-  type StartedPostgreSqlContainer,
-} from '@testcontainers/postgresql';
+import pg from 'pg';
+import request from 'supertest';
 import { DataSource } from 'typeorm';
+import { inject } from 'vitest';
 import { configureApp } from '../../src/app.setup.js';
 import { buildDataSourceOptions } from '../../src/common/database/data-source-options.js';
 
-export const POSTGRES_IMAGE = 'postgres:17-alpine';
+/** A fresh, empty database in the shared container, isolated from other test files. */
+export async function createTestDatabase(): Promise<string> {
+  const adminUri = inject('postgresAdminUri');
+  const name = `test_${randomBytes(6).toString('hex')}`;
 
-/** A throwaway PostgreSQL 17, same image as docker-compose. */
-export function startPostgres(): Promise<StartedPostgreSqlContainer> {
-  return new PostgreSqlContainer(POSTGRES_IMAGE).start();
+  const client = new pg.Client({ connectionString: adminUri });
+  await client.connect();
+  try {
+    await client.query(`CREATE DATABASE "${name}"`);
+  } finally {
+    await client.end();
+  }
+
+  const url = new URL(adminUri);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+/** Applies migrations the way the release step does: outside the app, via a DataSource. */
+export async function runMigrations(databaseUrl: string): Promise<void> {
+  // No entities: migrations are plain SQL, and Node's native TypeScript loader
+  // (used for files TypeORM imports itself) cannot parse entity decorators.
+  const dataSource = new DataSource({
+    ...buildDataSourceOptions(databaseUrl),
+    entities: [],
+  });
+  await dataSource.initialize();
+  try {
+    await dataSource.runMigrations({ transaction: 'each' });
+  } finally {
+    await dataSource.destroy();
+  }
 }
 
 /** Boots the real AppModule with the production HTTP setup against `databaseUrl`. */
 export async function createTestApp(
   databaseUrl: string,
 ): Promise<NestExpressApplication> {
-  process.env.NODE_ENV = 'test';
-  process.env.LOG_LEVEL = 'silent';
-  process.env.DATABASE_URL = databaseUrl;
+  Object.assign(process.env, {
+    NODE_ENV: 'test',
+    LOG_LEVEL: 'silent',
+    DATABASE_URL: databaseUrl,
+    JWT_ACCESS_SECRET: randomBytes(32).toString('base64'),
+    // Suites log in many times per minute; rate limiting has its own test.
+    THROTTLE_LIMIT: '10000',
+    THROTTLE_AUTH_LIMIT: '10000',
+  });
 
   // ConfigModule.forRoot() validates the environment when app.module is first
   // imported, so it must be imported only after the variables above are set.
@@ -38,13 +71,21 @@ export async function createTestApp(
   return app;
 }
 
-/** Applies migrations the way the release step does: outside the app, via a DataSource. */
-export async function runMigrations(databaseUrl: string): Promise<void> {
-  const dataSource = new DataSource(buildDataSourceOptions(databaseUrl));
-  await dataSource.initialize();
-  try {
-    await dataSource.runMigrations({ transaction: 'each' });
-  } finally {
-    await dataSource.destroy();
-  }
+/** Fresh database + migrations + app: the usual starting point of a suite. */
+export async function createMigratedTestApp(): Promise<NestExpressApplication> {
+  const databaseUrl = await createTestDatabase();
+  await runMigrations(databaseUrl);
+  return createTestApp(databaseUrl);
+}
+
+export async function login(
+  app: NestExpressApplication,
+  email: string,
+  password: string,
+): Promise<{ accessToken: string; refreshToken: string }> {
+  const res = await request(app.getHttpServer())
+    .post('/v1/auth/login')
+    .send({ email, password })
+    .expect(200);
+  return res.body;
 }

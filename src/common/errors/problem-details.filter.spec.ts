@@ -1,10 +1,10 @@
 import {
   type ArgumentsHost,
   BadRequestException,
-  HttpStatus,
   Logger,
   NotFoundException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { AppError } from './app-error.js';
 import { ErrorCode } from './error-code.js';
@@ -15,6 +15,7 @@ function createHost(request: Record<string, unknown> = {}) {
     status: vi.fn().mockReturnThis(),
     type: vi.fn().mockReturnThis(),
     json: vi.fn().mockReturnThis(),
+    setHeader: vi.fn().mockReturnThis(),
   };
   const host = {
     switchToHttp: () => ({
@@ -49,7 +50,6 @@ describe('ProblemDetailsFilter', () => {
     filter.catch(
       new AppError(
         ErrorCode.INSUFFICIENT_CREDIT,
-        HttpStatus.UNPROCESSABLE_ENTITY,
         'Available credit is lower than the financed amount.',
         { availableCents: 1000 },
       ),
@@ -133,6 +133,23 @@ describe('ProblemDetailsFilter', () => {
         detail: 'An unexpected error occurred.',
       }),
     );
+  });
+
+  it('adds WWW-Authenticate: Bearer to UNAUTHORIZED responses only', () => {
+    const unauthorized = createHost();
+    filter.catch(new UnauthorizedException(), unauthorized.host);
+    expect(unauthorized.response.setHeader).toHaveBeenCalledWith(
+      'WWW-Authenticate',
+      'Bearer',
+    );
+
+    const badCredentials = createHost();
+    filter.catch(
+      new AppError(ErrorCode.INVALID_CREDENTIALS, 'Invalid email or password.'),
+      badCredentials.host,
+    );
+    expect(badCredentials.response.status).toHaveBeenCalledWith(401);
+    expect(badCredentials.response.setHeader).not.toHaveBeenCalled();
   });
 
   it('omits requestId when the request has none', () => {

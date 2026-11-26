@@ -18,7 +18,9 @@ import {
   HealthCheckService,
   TypeOrmHealthIndicator,
 } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
 import type { Response } from 'express';
+import { Public } from '../../common/auth/decorators.js';
 import { MigrationsHealthIndicator } from './migrations.health.js';
 
 /**
@@ -37,6 +39,8 @@ class HealthCheckFailedFilter implements ExceptionFilter {
 }
 
 @ApiTags('health')
+@Public()
+@SkipThrottle({ default: true })
 @Controller({ path: 'health', version: VERSION_NEUTRAL })
 @UseFilters(HealthCheckFailedFilter)
 export class HealthController {

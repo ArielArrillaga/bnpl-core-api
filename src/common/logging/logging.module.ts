@@ -36,6 +36,18 @@ export function resolveRequestId(incoming: unknown): string {
             res.setHeader(REQUEST_ID_HEADER, id);
             return id;
           },
+          // Log what identifies a request, not every header: smaller lines and
+          // less surface for leaking credentials or personal data.
+          serializers: {
+            req: (req: { id: unknown; method: string; url: string }) => ({
+              id: req.id,
+              method: req.method,
+              url: req.url,
+            }),
+            res: (res: { statusCode: number }) => ({
+              statusCode: res.statusCode,
+            }),
+          },
           redact: {
             paths: [
               'req.headers.authorization',

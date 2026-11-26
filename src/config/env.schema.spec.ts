@@ -1,6 +1,9 @@
 import { envSchema } from './env.schema.js';
 
-const validEnv = { DATABASE_URL: 'postgres://user:pass@localhost:5433/db' };
+const validEnv = {
+  DATABASE_URL: 'postgres://user:pass@localhost:5433/db',
+  JWT_ACCESS_SECRET: 'x'.repeat(32),
+};
 
 describe('envSchema', () => {
   it('applies defaults when optional variables are missing', () => {
@@ -12,6 +15,11 @@ describe('envSchema', () => {
       DATABASE_URL: validEnv.DATABASE_URL,
       LOG_LEVEL: 'info',
       CORS_ORIGINS: [],
+      JWT_ACCESS_SECRET: validEnv.JWT_ACCESS_SECRET,
+      JWT_ACCESS_TTL_SECONDS: 900,
+      REFRESH_TOKEN_TTL_DAYS: 30,
+      THROTTLE_LIMIT: 100,
+      THROTTLE_AUTH_LIMIT: 10,
     });
   });
 
@@ -29,11 +37,13 @@ describe('envSchema', () => {
   });
 
   it('rejects a missing DATABASE_URL', () => {
-    expect(envSchema.safeParse({}).success).toBe(false);
+    const { DATABASE_URL: _, ...rest } = validEnv;
+    expect(envSchema.safeParse(rest).success).toBe(false);
   });
 
   it('rejects a DATABASE_URL that is not PostgreSQL', () => {
     const result = envSchema.safeParse({
+      ...validEnv,
       DATABASE_URL: 'mysql://user:pass@localhost/db',
     });
 
@@ -44,5 +54,14 @@ describe('envSchema', () => {
     expect(envSchema.safeParse({ ...validEnv, PORT: '70000' }).success).toBe(
       false,
     );
+  });
+
+  it('rejects a JWT secret shorter than 32 characters', () => {
+    const result = envSchema.safeParse({
+      ...validEnv,
+      JWT_ACCESS_SECRET: 'short-secret',
+    });
+
+    expect(result.success).toBe(false);
   });
 });

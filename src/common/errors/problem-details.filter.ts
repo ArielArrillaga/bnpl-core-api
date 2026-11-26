@@ -64,6 +64,11 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       ...extensions,
     };
 
+    // RFC 6750: a missing or invalid bearer token tells the client how to authenticate.
+    if (code === ErrorCode.UNAUTHORIZED) {
+      response.setHeader('WWW-Authenticate', 'Bearer');
+    }
+
     response.status(status).type(PROBLEM_CONTENT_TYPE).json(body);
   }
 
