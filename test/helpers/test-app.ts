@@ -82,6 +82,7 @@ export async function createTestApp(
     // Always set: process.env outlives a test file, and the next must not inherit it.
     KAFKA_BROKERS: options.kafkaBrokers ?? '',
     OUTBOX_PUBLISH_INTERVAL_MS: '100',
+    METRICS_TOKEN: '',
     PROCESSOR_LATENCY_MS: '0',
   });
 

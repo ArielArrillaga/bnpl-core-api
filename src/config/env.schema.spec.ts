@@ -37,6 +37,7 @@ describe('envSchema', () => {
       LATE_FEE_CENTS: 500,
       DELINQUENCY_JOB_ENABLED: true,
       DELINQUENCY_JOB_INTERVAL_MS: 3_600_000,
+      METRICS_TOKEN: '',
       KAFKA_BROKERS: [],
       KAFKA_CLIENT_ID: 'bnpl-core-api',
       OUTBOX_PUBLISHER_ENABLED: true,

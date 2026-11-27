@@ -2,7 +2,7 @@ import {
   Injectable,
   Logger,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
+  type BeforeApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -10,6 +10,7 @@ import { DataSource, IsNull } from 'typeorm';
 import { Clock } from '../../../common/clock/clock.js';
 import { retryDelayMs } from '../../../common/retry/backoff.js';
 import type { Env } from '../../../config/env.schema.js';
+import { Metrics } from '../../metrics/metrics.js';
 import { OutboxEventEntity } from '../infrastructure/outbox-event.entity.js';
 import { EventPublisher } from './event-publisher.js';
 import { toEnvelope } from './outbox.service.js';
@@ -39,7 +40,7 @@ export interface PublishResult {
  */
 @Injectable()
 export class OutboxPublisher
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
 {
   private readonly logger = new Logger(OutboxPublisher.name);
   private readonly enabled: boolean;
@@ -54,6 +55,7 @@ export class OutboxPublisher
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly publisher: EventPublisher,
     private readonly clock: Clock,
+    private readonly metrics: Metrics,
     config: ConfigService<Env, true>,
   ) {
     this.enabled =
@@ -74,59 +76,68 @@ export class OutboxPublisher
     this.timer.unref();
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  async beforeApplicationShutdown(): Promise<void> {
     clearInterval(this.timer);
     await this.running;
   }
 
   /** One batch. Tests call it directly. */
   publishPending(): Promise<PublishResult> {
-    return this.dataSource.transaction(async (manager) => {
-      const [{ locked }] = await manager.query<{ locked: boolean }[]>(
-        'SELECT pg_try_advisory_xact_lock($1) AS locked',
-        [PUBLISHER_LOCK_KEY],
-      );
-      if (!locked) return { ran: false, published: 0, failed: false };
-
-      const repo = manager.getRepository(OutboxEventEntity);
-      const pending = await repo.find({
-        where: { publishedAt: IsNull() },
-        order: { id: 'ASC' },
-        take: this.batchSize,
-      });
-      if (pending.length === 0)
-        return { ran: true, published: 0, failed: false };
-      const ids = pending.map((row) => row.id);
-
-      try {
-        await this.publisher.publish(
-          pending.map((row) => ({
-            topic: row.topic,
-            key: row.aggregateId,
-            envelope: toEnvelope(row),
-          })),
+    return this.dataSource
+      .transaction(async (manager) => {
+        const [{ locked }] = await manager.query<{ locked: boolean }[]>(
+          'SELECT pg_try_advisory_xact_lock($1) AS locked',
+          [PUBLISHER_LOCK_KEY],
         );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await manager.query(
-          `UPDATE outbox_events SET attempts = attempts + 1, last_error = $2
+        if (!locked) return { ran: false, published: 0, failed: false };
+
+        const repo = manager.getRepository(OutboxEventEntity);
+        const pending = await repo.find({
+          where: { publishedAt: IsNull() },
+          order: { id: 'ASC' },
+          take: this.batchSize,
+        });
+        if (pending.length === 0)
+          return { ran: true, published: 0, failed: false };
+        const ids = pending.map((row) => row.id);
+
+        try {
+          await this.publisher.publish(
+            pending.map((row) => ({
+              topic: row.topic,
+              key: row.aggregateId,
+              envelope: toEnvelope(row),
+            })),
+          );
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          await manager.query(
+            `UPDATE outbox_events SET attempts = attempts + 1, last_error = $2
             WHERE id = ANY($1)`,
-          [ids, message.slice(0, 500)],
-        );
-        this.logger.warn(
-          { err: error, events: ids.length },
-          'Outbox publish failed; will retry',
-        );
-        return { ran: true, published: 0, failed: true };
-      }
+            [ids, message.slice(0, 500)],
+          );
+          this.logger.warn(
+            { err: error, events: ids.length },
+            'Outbox publish failed; will retry',
+          );
+          this.metrics.outboxPublishFailures.inc();
+          return { ran: true, published: 0, failed: true };
+        }
 
-      await manager.query(
-        `UPDATE outbox_events SET published_at = $2, last_error = NULL
+        await manager.query(
+          `UPDATE outbox_events SET published_at = $2, last_error = NULL
           WHERE id = ANY($1)`,
-        [ids, this.clock.now()],
-      );
-      return { ran: true, published: ids.length, failed: false };
-    });
+          [ids, this.clock.now()],
+        );
+        return { ran: true, published: ids.length, failed: false };
+      })
+      .then((result) => {
+        // Counted once committed: a rolled-back pass published nothing for good.
+        if (result.published > 0)
+          this.metrics.outboxPublished.inc(result.published);
+        return result;
+      });
   }
 
   /** Publishes until nothing is pending (or a batch fails). */

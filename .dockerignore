@@ -1,0 +1,25 @@
+# Only what the build needs reaches the daemon: faster, and no secrets in layers.
+node_modules
+dist
+coverage
+*.tsbuildinfo
+.git
+.github
+.husky
+.vscode
+.idea
+.claude
+.agents
+AGENTS.md
+CLAUDE.md
+docs
+deploy
+test
+*.log
+.env
+.env.*
+!.env.example
+requests.http
+docker-compose.yml
+Dockerfile
+.dockerignore

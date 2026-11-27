@@ -8,6 +8,8 @@ import { requestContextMiddleware } from './common/context/request-context.js';
 import { ProblemDetailsFilter } from './common/errors/problem-details.filter.js';
 import { createValidationPipe } from './common/validation/validation.pipe.js';
 import type { Env } from './config/env.schema.js';
+import { httpMetricsMiddleware } from './modules/metrics/http-metrics.middleware.js';
+import { Metrics } from './modules/metrics/metrics.js';
 
 /**
  * Everything that shapes the HTTP surface. Shared by main.ts and the e2e
@@ -19,6 +21,7 @@ export function configureApp(app: NestExpressApplication): void {
   app.useLogger(app.get(Logger));
   // First: everything after it, logs and the outbox included, sees the correlation id.
   app.use(requestContextMiddleware);
+  app.use(httpMetricsMiddleware(app.get(Metrics)));
   app.use(helmet());
 
   const origins = config.get('CORS_ORIGINS', { infer: true });

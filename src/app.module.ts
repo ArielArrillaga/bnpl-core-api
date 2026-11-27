@@ -13,6 +13,7 @@ import { DelinquencyModule } from './modules/delinquency/delinquency.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { LedgerModule } from './modules/ledger/ledger.module.js';
 import { MerchantsModule } from './modules/merchants/merchants.module.js';
+import { MetricsModule } from './modules/metrics/metrics.module.js';
 import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { OutboxModule } from './modules/outbox/outbox.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
@@ -36,6 +37,7 @@ import { UsersModule } from './modules/users/users.module.js';
     AuthModule,
     IdempotencyModule,
     HealthModule,
+    MetricsModule,
     UsersModule,
     CustomersModule,
     MerchantsModule,

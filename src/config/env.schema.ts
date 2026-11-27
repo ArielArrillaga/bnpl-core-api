@@ -132,6 +132,12 @@ export const envSchema = z.object({
     .positive()
     .default(3_600_000),
 
+  // Bearer token Prometheus must send to GET /metrics. Empty: open (local only).
+  METRICS_TOKEN: z
+    .string()
+    .default('')
+    .refine((v) => v === '' || v.length >= 16, 'at least 16 characters'),
+
   // Simulated processor: latency and the odds of each failure mode.
   PROCESSOR_LATENCY_MS: z.coerce.number().int().min(0).default(150),
   PROCESSOR_DECLINE_RATE: z.coerce.number().min(0).max(1).default(0.05),

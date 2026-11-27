@@ -12,5 +12,21 @@ export default defineConfig({
     hookTimeout: 120_000,
     // One file at a time keeps memory use predictable on small machines.
     fileParallelism: false,
+    // The application layer is exercised here, against a real database:
+    // `pnpm test:e2e:cov` measures it (unit tests cover the pure domain).
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.ts'],
+      exclude: [
+        'src/**/*.spec.ts',
+        'src/main.ts',
+        'src/migrations/**',
+        'src/scripts/**',
+        'src/seeds/**',
+        'src/common/database/data-source.ts',
+      ],
+      reportsDirectory: 'coverage/e2e',
+      reporter: ['text-summary', 'lcov', 'json-summary'],
+    },
   },
 });

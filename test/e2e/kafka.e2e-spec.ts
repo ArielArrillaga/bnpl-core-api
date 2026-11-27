@@ -31,7 +31,7 @@ async function freePort(): Promise<number> {
 async function eventually<T>(
   probe: () => Promise<T>,
   done: (value: T) => boolean,
-  timeoutMs = 30_000,
+  timeoutMs = 60_000,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -45,7 +45,9 @@ async function eventually<T>(
  * The real thing: a Redpanda broker, the kafkajs producer and the
  * notifications consumer running inside the app.
  */
-describe('Outbox to Kafka (e2e, Redpanda)', () => {
+// A real broker: joining the consumer group alone can take several seconds
+// (more on a slow CI runner, or with coverage instrumentation).
+describe('Outbox to Kafka (e2e, Redpanda)', { timeout: 120_000 }, () => {
   let redpanda: StartedTestContainer;
   let brokers: string;
   let app: NestExpressApplication;

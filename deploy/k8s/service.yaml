@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+  labels:
+    app.kubernetes.io/name: bnpl-core-api
+spec:
+  selector:
+    app.kubernetes.io/name: bnpl-core-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Keep at least one replica through node drains and cluster upgrades.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bnpl-core-api
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: bnpl-core-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

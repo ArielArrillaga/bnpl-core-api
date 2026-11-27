@@ -66,6 +66,7 @@ export class KafkaEventPublisher
     });
   }
 
+  /** After the outbox publisher's last pass (it stops in beforeApplicationShutdown). */
   async onApplicationShutdown(): Promise<void> {
     await this.producer?.disconnect();
   }

@@ -1,0 +1,99 @@
+# The API, with its in-process workers (payment retries, outbox publisher,
+# delinquency and reconciliation jobs). Every one of them is safe to run on
+# several replicas at once: SKIP LOCKED claims, advisory locks, unique
+# indexes (see the ADRs). Migrations are NOT run here: see job-migrate.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+  labels:
+    app.kubernetes.io/name: bnpl-core-api
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bnpl-core-api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bnpl-core-api
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '8080'
+        prometheus.io/path: /metrics
+    spec:
+      # SIGTERM → readiness 503 for 2 s (the Service stops routing) → HTTP
+      # server closes after in-flight requests → workers finish their pass →
+      # database pool closes. 30 s is ample for all of it.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: bnpl-core-api
+      containers:
+        - name: api
+          image: REGION-docker.pkg.dev/PROJECT/bnpl/bnpl-core-api:TAG
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: bnpl-core-api
+            - secretRef:
+                name: bnpl-core-api
+          resources:
+            requests:
+              cpu: 250m
+              memory: 384Mi
+            limits:
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          # Liveness never checks the database: restarting the pod does not
+          # fix an unreachable database, it only adds a thundering herd.
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # Readiness does: no traffic without a database or with pending
+          # migrations, and none while shutting down.
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

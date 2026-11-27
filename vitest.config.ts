@@ -15,6 +15,8 @@ export default defineConfig({
         'src/**/*.spec.ts',
         'src/main.ts',
         'src/migrations/**',
+        'src/scripts/**',
+        'src/seeds/**',
         'src/common/database/data-source.ts',
       ],
       reporter: ['text', 'lcov', 'json-summary'],

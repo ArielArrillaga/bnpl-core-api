@@ -11,6 +11,7 @@ import { CreditLinesService } from '../../credit/application/credit-lines.servic
 import { CustomersService } from '../../customers/application/customers.service.js';
 import { LedgerService } from '../../ledger/application/ledger.service.js';
 import { paymentPosting } from '../../ledger/domain/posting.js';
+import { Metrics } from '../../metrics/metrics.js';
 import { OutboxService } from '../../outbox/application/outbox.service.js';
 import { InstallmentsService } from '../../purchases/application/installments.service.js';
 import { SettlementsService } from '../../settlements/application/settlements.service.js';
@@ -70,6 +71,7 @@ export class PaymentsService {
     private readonly lateFees: LateFeesService,
     private readonly delinquency: DelinquencyService,
     private readonly outbox: OutboxService,
+    private readonly metrics: Metrics,
     private readonly processor: PaymentProcessor,
     private readonly clock: Clock,
     config: ConfigService<Env, true>,
@@ -286,6 +288,10 @@ export class PaymentsService {
       } else {
         await this.recordFailure(manager, payment, outcome);
       }
+    });
+    // SUCCEEDED, DECLINED, PROCESSOR_TIMEOUT, PROCESSOR_UNAVAILABLE, PROCESSOR_ERROR
+    this.metrics.paymentAttempts.inc({
+      outcome: outcome.status === 'TRANSIENT' ? outcome.code : outcome.status,
     });
     return this.getById(payment.id);
   }

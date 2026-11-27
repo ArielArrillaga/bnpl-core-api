@@ -3,7 +3,7 @@ import {
   Injectable,
   Logger,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
+  type BeforeApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Consumer, Kafka } from 'kafkajs';
@@ -26,7 +26,7 @@ import {
  */
 @Injectable()
 export class NotificationsConsumer
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
 {
   private readonly logger = new Logger(NotificationsConsumer.name);
   private readonly enabled: boolean;
@@ -53,7 +53,7 @@ export class NotificationsConsumer
     );
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  async beforeApplicationShutdown(): Promise<void> {
     await this.consumer?.disconnect();
   }
 

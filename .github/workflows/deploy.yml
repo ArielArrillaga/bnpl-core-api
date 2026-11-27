@@ -1,0 +1,84 @@
+# Deploys to Cloud Run: build → push to Artifact Registry → migrate (Cloud Run
+# Job) → roll out the service. Manual on purpose: this project's GCP
+# resources are created for a demo and deleted afterwards
+# (docs/deploy/cloud-run.md).
+#
+# No service account keys: GitHub's OIDC token is exchanged for short-lived
+# GCP credentials through Workload Identity Federation.
+name: Deploy to Cloud Run
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token for Workload Identity Federation
+
+env:
+  # Repository variables (Settings → Secrets and variables → Variables).
+  PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  CLOUDSQL_INSTANCE: ${{ vars.GCP_CLOUDSQL_INSTANCE }} # project:region:instance
+  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/bnpl/bnpl-core-api:${{ github.sha }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      # The release step, before any new code takes traffic. A failed
+      # migration stops the workflow here and the old revision keeps serving.
+      - name: Run migrations
+        run: |
+          gcloud run jobs deploy bnpl-migrate \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --command node --args dist/scripts/migrate.js \
+            --set-cloudsql-instances "$CLOUDSQL_INSTANCE" \
+            --set-secrets DATABASE_URL=bnpl-database-url:latest \
+            --service-account "bnpl-runtime@${PROJECT_ID}.iam.gserviceaccount.com" \
+            --max-retries 0 --task-timeout 10m
+          gcloud run jobs execute bnpl-migrate --region "$REGION" --wait
+
+      # Workers run inside the service, so it keeps one instance with CPU
+      # always allocated (ADR 0016).
+      - name: Deploy the service
+        run: |
+          gcloud run deploy bnpl-core-api \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --service-account "bnpl-runtime@${PROJECT_ID}.iam.gserviceaccount.com" \
+            --add-cloudsql-instances "$CLOUDSQL_INSTANCE" \
+            --set-secrets DATABASE_URL=bnpl-database-url:latest,JWT_ACCESS_SECRET=bnpl-jwt-access-secret:latest,METRICS_TOKEN=bnpl-metrics-token:latest \
+            --set-env-vars NODE_ENV=production,LOG_LEVEL=info,BUSINESS_TIMEZONE=America/Caracas \
+            --min-instances 1 --max-instances 3 \
+            --no-cpu-throttling \
+            --cpu 1 --memory 512Mi --concurrency 80 \
+            --timeout 60s \
+            --allow-unauthenticated
+
+      - name: Smoke test
+        run: |
+          URL=$(gcloud run services describe bnpl-core-api --region "$REGION" --format 'value(status.url)')
+          curl --fail --silent --show-error "$URL/health/ready"
+          echo "Deployed: $URL/docs"

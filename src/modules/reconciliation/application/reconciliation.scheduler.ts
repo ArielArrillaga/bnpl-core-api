@@ -3,7 +3,7 @@ import {
   Injectable,
   Logger,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
+  type BeforeApplicationShutdown,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { withCorrelationId } from '../../../common/context/request-context.js';
@@ -17,7 +17,7 @@ import { ReconciliationService } from './reconciliation.service.js';
  */
 @Injectable()
 export class ReconciliationScheduler
-  implements OnApplicationBootstrap, OnApplicationShutdown
+  implements OnApplicationBootstrap, BeforeApplicationShutdown
 {
   private readonly logger = new Logger(ReconciliationScheduler.name);
   private readonly enabled: boolean;
@@ -42,7 +42,7 @@ export class ReconciliationScheduler
     this.timer.unref();
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  async beforeApplicationShutdown(): Promise<void> {
     clearInterval(this.timer);
     await this.running;
   }

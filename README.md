@@ -10,14 +10,16 @@ and PostgreSQL.
 ![Kafka](https://img.shields.io/badge/Kafka-Redpanda-231F20?logo=apachekafka&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
-> **Status: Stage 7 — events and reconciliation.** Customers finance
+> **Status: Stage 8 — production-ready.** Customers finance
 > purchases at approved merchants and pay them off through a simulated
 > processor that declines, fails and times out: payments are retried with
 > backoff and never charged twice, and a daily reconciliation catches the
 > charges we never heard back about. Late customers are blocked and charged a
 > late fee, and unblocked as soon as they catch up. Everything is booked in an
 > append-only double-entry ledger, and domain events reach Kafka through a
-> transactional outbox. Production hardening comes next (see [Roadmap](#roadmap)).
+> transactional outbox. It ships as a non-root container with Prometheus
+> metrics and a graceful shutdown, ready for Cloud Run or Kubernetes (see
+> [Production](#production)).
 
 ## Why this project
 
@@ -148,7 +150,8 @@ through lives in [`requests.http`](requests.http) (VS Code REST Client).
 | `POST /v1/admin/jobs/reconciliation/run` | admin | Reconcile a business day now (`{ businessDate }`, default yesterday) |
 | `GET /v1/admin/reconciliation/runs` | admin | Latest reconciliation runs with their counts |
 | `GET /v1/admin/reconciliation/runs/:id/items` | admin | What a run found, and what it fixed |
-| `GET /health/live`, `GET /health/ready` | public | Probes |
+| `GET /health/live`, `GET /health/ready` | public | Probes (readiness: database, migrations, not shutting down) |
+| `GET /metrics` | `METRICS_TOKEN` if set | Prometheus metrics |
 
 ### Errors
 
@@ -217,13 +220,18 @@ src/
     outbox/             domain events, the outbox, the publisher, the Kafka adapter
     notifications/      example Kafka consumer, deduplicated by event id
     reconciliation/     matching rules (pure domain), runs and items, the daily job
+    metrics/            Prometheus registry, HTTP histogram, gauges read from the database
     users/ · customers/ · merchants/ · credit/ · health/
   migrations/           TypeORM migrations (reviewed SQL)
+  scripts/migrate.ts    the release step, run as a job with the same image
   seeds/                idempotent demo data
 test/
   e2e/                  supertest against the real app and PostgreSQL
   helpers/              shared container, per-file database, fixtures
 docs/adr/               architecture decision records
+docs/deploy/            Cloud Run + Cloud SQL setup and tear-down
+deploy/k8s/             Kubernetes manifests (Deployment, probes, HPA, PDB, migration Job)
+Dockerfile              multi-stage, non-root, tini
 ```
 
 ```mermaid
@@ -373,6 +381,7 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `pnpm test:e2e` | E2E tests (needs Docker) |
 | `pnpm migration:generate src/migrations/<Name>` | Generate a migration from entity changes |
 | `pnpm migration:run` / `pnpm migration:revert` | Apply / roll back the last migration |
+| `pnpm migrate:prod` | Apply migrations from `dist/` without the TypeORM CLI (what the image's job runs) |
 | `pnpm seed` | Create the demo accounts |
 
 ### Environment
@@ -406,8 +415,53 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 | `OUTBOX_PUBLISHER_ENABLED` / `OUTBOX_PUBLISH_INTERVAL_MS` / `OUTBOX_BATCH_SIZE` | `true` / `1000` / `100` | The outbox publisher (runs only with brokers) |
 | `KAFKA_CONSUMER_ENABLED` | `true` | The example notifications consumer |
 | `RECONCILIATION_JOB_ENABLED` / `RECONCILIATION_JOB_INTERVAL_MS` | `true` / `3600000` | Checks hourly (and at boot) that yesterday was reconciled |
+| `METRICS_TOKEN` | empty (open) | Bearer token required on `GET /metrics` (≥ 16 chars) |
 | `PROCESSOR_LATENCY_MS` | `150` | Simulated processor latency |
 | `PROCESSOR_DECLINE_RATE` / `PROCESSOR_FAILURE_RATE` / `PROCESSOR_AMBIGUOUS_TIMEOUT_RATE` | `0.05` / `0.1` / `0.05` | Odds of a decline, a 503, and a timeout after charging |
+
+## Production
+
+**Image.** `docker build -t bnpl-core-api .`: a multi-stage build that ends
+in `node:24-alpine` with only `dist/` and production dependencies (269 MB).
+It runs as the unprivileged `node` user with `tini` as PID 1, and works on a
+read-only root filesystem. The same image runs the migrations as a separate
+job: `node dist/scripts/migrate.js`. To run it locally the way it runs in the
+cloud (the migration job first, then the app on <http://localhost:8081>):
+
+```bash
+JWT_ACCESS_SECRET=$(openssl rand -base64 32) docker compose --profile app up -d --build
+```
+
+**Graceful shutdown.** On SIGTERM, readiness turns `503` for 2 s while
+requests are still served, so the load balancer stops routing first. Then the
+workers finish their current pass, the HTTP server closes after in-flight
+requests, and finally the Kafka clients and the database pool close.
+
+**Metrics** (`GET /metrics`, Prometheus):
+
+| Metric | What it tells |
+| --- | --- |
+| `bnpl_http_request_duration_seconds` | Latency by method, route template (`/v1/payments/:paymentId`, never raw URLs) and status |
+| `bnpl_payment_attempts_total{outcome}` | Processor attempts: `SUCCEEDED`, `DECLINED`, `PROCESSOR_TIMEOUT`, `PROCESSOR_UNAVAILABLE`... |
+| `bnpl_payments_in_flight{status}` | Payments still being attempted (from the database) |
+| `bnpl_outbox_pending_events`, `bnpl_outbox_oldest_pending_age_seconds` | Events not yet published, and for how long: grows while the broker is down |
+| `bnpl_outbox_events_published_total`, `bnpl_outbox_publish_failures_total` | The publisher's throughput and failures |
+| `bnpl_customers_blocked`, `bnpl_reconciliation_unresolved_items` | Business state worth an alert |
+| `process_*`, `nodejs_*` | Event loop lag, heap, GC, CPU |
+
+Gauges are read from the database at scrape time, so they agree whichever
+replica answers.
+
+**Cloud Run + Cloud SQL.** A manual GitHub Actions workflow
+([`deploy.yml`](.github/workflows/deploy.yml)) builds and pushes the image,
+runs the migrations as a Cloud Run Job (and stops if they fail), deploys,
+and smoke-tests readiness. It authenticates with Workload Identity
+Federation, so no keys are stored, and reads secrets from Secret Manager.
+Step-by-step setup and tear-down:
+[`docs/deploy/cloud-run.md`](docs/deploy/cloud-run.md). **Kubernetes**
+manifests live in [`deploy/k8s`](deploy/k8s): probes, resources, a
+restricted security context, HPA, PDB and the migration Job. Decisions:
+[ADR 0016](docs/adr/0016-production-runtime.md).
 
 ## Testing
 
@@ -465,7 +519,10 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
   posting and event, then matching on the next run), a charge with nowhere to
   go left for review, the four kinds of discrepancy needing a person,
   payments in flight left alone, other days empty, the admin API and one run
-  per day.
+  per day. Operations: Prometheus output, latency labelled by route template
+  (no ids, no unknown paths), attempts by outcome, gauges from the database,
+  and **readiness answering 503 after SIGTERM while requests are still
+  served**.
 
 ## Roadmap
 
@@ -477,7 +534,8 @@ Demo accounts created by `pnpm seed` (local only; the seed refuses to run with
 - [x] Stage 5 — Payments, simulated processor, retries with backoff, merchant settlements
 - [x] Stage 6 — Delinquency: overdue installments, account blocking, late fee
 - [x] Stage 7 — Transactional outbox → Kafka (Redpanda), reconciliation
-- [ ] Stage 8 — Production: Docker image, metrics, deploy to Cloud Run
+- [x] Stage 8 — Production: Docker image, metrics, graceful shutdown, Cloud Run and Kubernetes manifests
+- [ ] Stage 9 — Polish: final README, diagrams, recorded demo
 
 ## Disclaimer
 

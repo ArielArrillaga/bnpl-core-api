@@ -1,0 +1,12 @@
+# kubectl apply -k deploy/k8s   (after setting the image and the secret)
+# Not applied anywhere: it documents how the service would run on Kubernetes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - config.yaml
+  - job-migrate.yaml
+  - deployment.yaml
+  - service.yaml
+images:
+  - name: REGION-docker.pkg.dev/PROJECT/bnpl/bnpl-core-api
+    newTag: TAG

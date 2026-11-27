@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bnpl
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+data:
+  NODE_ENV: production
+  PORT: '8080'
+  LOG_LEVEL: info
+  BUSINESS_TIMEZONE: America/Caracas
+  KAFKA_BROKERS: redpanda.kafka.svc.cluster.local:9092
+  PROCESSOR_LATENCY_MS: '150'
+---
+# Example only: in a real cluster this comes from a secret manager (External
+# Secrets Operator, Secret Manager CSI driver, Sealed Secrets), never from a
+# file in git.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bnpl-core-api
+  namespace: bnpl
+type: Opaque
+stringData:
+  DATABASE_URL: postgres://bnpl:CHANGE_ME@postgres.db.svc.cluster.local:5432/bnpl
+  JWT_ACCESS_SECRET: CHANGE_ME_openssl_rand_base64_32
+  METRICS_TOKEN: CHANGE_ME_at_least_16_chars
