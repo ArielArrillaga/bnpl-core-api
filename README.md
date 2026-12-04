@@ -4,6 +4,8 @@ Buy Now, Pay Later core API: credit lines, installment purchases, payments with
 retries, double-entry ledger and reconciliation. Built with NestJS, TypeScript
 and PostgreSQL.
 
+[![CI](https://github.com/ArielArrillaga/bnpl-core-api/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ArielArrillaga/bnpl-core-api/actions/workflows/ci.yml)
+![E2E line coverage](https://img.shields.io/badge/e2e_line_coverage-%E2%89%A590%25-brightgreen)
 ![Node](https://img.shields.io/badge/node-24_LTS-339933?logo=node.js&logoColor=white)
 ![NestJS](https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-17-4169E1?logo=postgresql&logoColor=white)

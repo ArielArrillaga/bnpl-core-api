@@ -26,6 +26,9 @@ export default defineConfig({
         'src/common/database/data-source.ts',
       ],
       reportsDirectory: 'coverage/e2e',
+      // Slightly below what CI measures, so a real drop fails the build.
+      // The README badge states the `lines` value: change both together.
+      thresholds: { statements: 89, branches: 70, functions: 93, lines: 90 },
       reporter: ['text-summary', 'lcov', 'json-summary'],
     },
   },
