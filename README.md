@@ -16,6 +16,8 @@ Customers finance purchases at approved merchants in 3 or 6 installments. The
 API handles credit lines, payments with retries, merchant settlements, late
 fees, a double-entry ledger and daily reconciliation.
 
+![Terminal demo: duplicate requests create one purchase, 20 simultaneous purchases respect the credit limit, a lost response is charged once, reconciliation recovers a payment, and the ledger balances](docs/demo.gif)
+
 ## What it guarantees
 
 Each guarantee has an end-to-end test against a real PostgreSQL, and a decision
@@ -97,8 +99,10 @@ pnpm seed                     # demo accounts
 pnpm start:dev                # http://localhost:3000/docs (Swagger)
 ```
 
-Then follow [`requests.http`](requests.http), a full walkthrough for the VS Code
-REST Client. The demo accounts are for local use only:
+To run the demo above yourself, use `pnpm demo`. It creates its own database.
+
+To explore the API yourself, follow [`requests.http`](requests.http), a full
+walkthrough for the VS Code REST Client. The demo accounts are for local use only:
 
 | Role | Email | Password |
 | --- | --- | --- |

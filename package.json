@@ -32,7 +32,8 @@
     "migration:run": "nest build && pnpm typeorm migration:run -d dist/common/database/data-source.js",
     "migration:revert": "nest build && pnpm typeorm migration:revert -d dist/common/database/data-source.js",
     "migrate:prod": "node dist/scripts/migrate.js",
-    "seed": "nest build && node --env-file-if-exists=.env dist/seeds/seed.js"
+    "seed": "nest build && node --env-file-if-exists=.env dist/seeds/seed.js",
+    "demo": "nest build && node scripts/demo.mjs"
   },
   "lint-staged": {
     "*.ts": [

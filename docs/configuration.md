@@ -13,6 +13,7 @@
 | `pnpm migration:run` / `pnpm migration:revert` | Apply / roll back the last migration |
 | `pnpm migrate:prod` | Apply migrations from `dist/` without the TypeORM CLI (what the image's job runs) |
 | `pnpm seed` | Create the demo accounts |
+| `pnpm demo` | Guided tour of the guarantees, on its own database (needs Docker) |
 
 ## Environment variables
 
